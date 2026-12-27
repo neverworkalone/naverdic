@@ -30,32 +30,46 @@ See the [Help page](https://neverworkalone.github.io/naverdic/) for setup instru
 
 ## Development
 
-Use a Node.js version supported by the test tools (`^22.22.2 || ^24.15.0 || >=26.0.0`) and Yarn Classic 1.22.22.
+Run the commands below from the repository root. Use Node.js 24 to match CI, or another version in the supported range (`^22.22.2 || ^24.15.0 || >=26.0.0`).
+
+### Install dependencies
+
+With nvm, run `nvm use 24` to select Node.js 24 or `nvm install 24` to install it first.
+
+Corepack runs Yarn Classic 1.22.22, the version pinned in [package.json](package.json).
 
 ```bash
-yarn install --frozen-lockfile
+corepack yarn install --frozen-lockfile
 ```
 
+If Yarn Classic 1.22.22 is already on your `PATH`, you can omit `corepack` and run `yarn install --frozen-lockfile` directly. To enable this shortcut with Corepack, run `corepack enable` once for your active Node.js installation.
+
 Yarn warns about two version overrides under `js-beautify`, a dependency of Vue Test Utils. They keep `glob` and `minimatch` on patched versions. Remove the overrides once upstream accepts patched versions of both packages.
+
+### Run checks
+
+```bash
+corepack yarn lint
+corepack yarn test
+```
 
 ### Build the extension
 
 ```bash
-yarn build
+corepack yarn build
 ```
 
 ### Create a release package
 
 ```bash
-yarn package
+corepack yarn package
 ```
 
 The package command builds, minifies, and validates `naverdic_<version>.zip`.
-Run `./pack.sh` directly when a non-minified package is needed; pass
-`./pack.sh --minify` to enable minification explicitly.
+Run `./pack.sh` for a non-minified package or `./pack.sh --minify` to enable minification explicitly.
 
 ### Run the webpage development server
 
 ```bash
-yarn dev
+corepack yarn dev
 ```
