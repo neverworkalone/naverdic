@@ -8,7 +8,7 @@ import {
 import {createContentSettingsLifecycle} from './content-settings.mjs'
 import {createInlinePopupDataClient} from './content-data.mjs'
 import {createPopupAnchor} from './content-position.mjs'
-import {createPopupController, POPUP_STATES} from './content-popup.mjs'
+import {createPopupController, findPopupModal, POPUP_STATES} from './content-popup.mjs'
 import {resolvePopupState} from './popup-state.mjs'
 import {
   createPopupRequestCoordinator,
@@ -139,14 +139,6 @@ function reportPopupError(scope, error) {
   })
 }
 
-function getPopupAnchor(event) {
-  return createPopupAnchor({
-    selection: window.getSelection?.(),
-    event,
-    window
-  })
-}
-
 function renderRequestResult(type, result) {
   if (!popupController?.isOpen?.()) {
     return
@@ -165,7 +157,8 @@ function renderRequestResult(type, result) {
 }
 
 function openPopup(event, key = null, type = 'search', source = '') {
-  const text = getSelectionText(window.getSelection?.())
+  const selection = window.getSelection?.()
+  const text = getSelectionText(selection)
   if (!text) {
     return
   }
@@ -179,13 +172,18 @@ function openPopup(event, key = null, type = 'search', source = '') {
 
   const controller = getPopupController()
   const coordinator = getPopupRequestCoordinator()
-  const dataClient = getPopupDataClient()
-  controller.open({
+  const mounted = controller.open({
     popupType,
-    popupAnchor: getPopupAnchor(event),
+    popupAnchor: createPopupAnchor({selection, event, window}),
+    popupModal: findPopupModal(event, selection),
     onPopupClose: reason => coordinator.cancel(`Popup closed: ${reason}`)
   })
 
+  if (!mounted) {
+    return
+  }
+
+  const dataClient = getPopupDataClient()
   const request = isTranslation
     ? ({signal}) => dataClient.translate(query, key, {signal})
     : ({signal}) => dataClient.lookupDictionary(query, {signal})

@@ -3,7 +3,7 @@ import test from 'node:test'
 import {setImmediate as flush} from 'node:timers/promises'
 import {JSDOM} from 'jsdom'
 
-import {MESSAGE_ACTIONS} from '../src/messaging.mjs'
+import {DEFAULT_MESSAGE_TIMEOUT_MS, MESSAGE_ACTIONS} from '../src/messaging.mjs'
 import {createInitialSettingsV2, SETTINGS_STORAGE} from '../src/settings-v2.mjs'
 
 async function startContent(t, {blocked = false} = {}) {
@@ -61,10 +61,10 @@ async function startContent(t, {blocked = false} = {}) {
   content.main()
   await flush()
 
-  function click() {
+  function click(target = word) {
     window.getSelection().selectAllChildren(word)
     for (const type of ['mousedown', 'mouseup']) {
-      word.dispatchEvent(new window.MouseEvent(type, {bubbles: true, button: 0}))
+      target.dispatchEvent(new window.MouseEvent(type, {bubbles: true, button: 0}))
     }
   }
 
@@ -149,4 +149,111 @@ test('Escape during lookup prevents a late success from reopening the popup or r
   assert.deepEqual(app.queries, ['hello'])
   assert.equal(app.hosts().length, 0)
   assert.deepEqual(app.otherMessages, [])
+})
+
+// jsdom exposes dialog.open, but has no showModal() or native top layer.
+function createModal(parent = document.body) {
+  const dialog = document.createElement('dialog')
+  dialog.open = true
+  const matches = dialog.matches.bind(dialog)
+  dialog.matches = selector => selector === ':modal' ? dialog.open : matches(selector)
+  parent.append(dialog)
+  return dialog
+}
+
+test('a non-modal dialog keeps the document host and normal Escape behavior', async t => {
+  const app = await startContent(t)
+  const dialog = document.createElement('dialog')
+  dialog.open = true
+  document.body.append(dialog)
+  dialog.append(document.querySelector('p'))
+  app.doubleClick()
+  await app.resolveLookup()
+  assert.equal(app.hosts()[0].parentNode, document.documentElement)
+  app.escape()
+  assert.equal(app.hosts().length, 0)
+  assert.equal(dialog.open, true)
+})
+
+test('the innermost modal owns the lookup and keeps control of site Escape and cancel', async t => {
+  const app = await startContent(t)
+  const outer = createModal()
+  const inner = createModal(outer)
+  inner.append(document.querySelector('p'))
+  app.doubleClick()
+  await app.resolveLookup()
+  const [host] = app.hosts()
+  assert.equal(host.parentNode, inner)
+  const escape = target => target.dispatchEvent(new window.KeyboardEvent('keydown', {
+    key: 'Escape', bubbles: true, composed: true, cancelable: true
+  }))
+  assert.equal(escape(inner), true)
+  inner.addEventListener('cancel', event => event.preventDefault(), {once: true})
+  assert.equal(inner.dispatchEvent(new window.Event('cancel', {cancelable: true})), false)
+  await flush()
+  assert.equal(app.hosts()[0], host)
+  const link = host.shadowRoot.querySelector('a')
+  link.focus()
+  assert.equal(escape(link), false)
+  assert.equal(app.hosts().length, 0)
+  assert.equal(inner.open, true)
+  assert.equal(outer.open, true)
+})
+
+test('closing the selection modal clears the pending lookup timeout before the reply', async t => {
+  const app = await startContent(t)
+  const dialog = createModal()
+  dialog.append(document.querySelector('p'))
+  const scheduled = t.mock.method(globalThis, 'setTimeout')
+  const cleared = t.mock.method(globalThis, 'clearTimeout')
+  // The pointer can finish outside the selection's own subtree.
+  app.click(document.body)
+  app.click(document.body)
+  assert.equal(app.hosts()[0].parentNode, dialog)
+  const timeout = scheduled.mock.calls.find(call => call.arguments[1] === DEFAULT_MESSAGE_TIMEOUT_MS)
+  assert.ok(timeout)
+  dialog.open = false
+  await flush()
+  assert.ok(cleared.mock.calls.some(call => call.arguments[0] === timeout.result))
+  await app.resolveLookup()
+  assert.deepEqual(app.otherMessages, [])
+})
+
+for (const action of ['close', 'reopen', 'replace ancestor', 'another modal']) {
+  test(`a modal lookup ignores a late success after ${action}`, async t => {
+    const app = await startContent(t)
+    const wrapper = document.createElement('section')
+    document.body.append(wrapper)
+    const dialog = createModal(wrapper)
+    dialog.append(document.querySelector('p'))
+    app.doubleClick()
+    const [host] = app.hosts()
+    assert.deepEqual(app.queries, ['hello'])
+    if (action === 'replace ancestor') {
+      wrapper.replaceWith(document.createElement('section'))
+    } else if (action === 'another modal') {
+      const button = document.createElement('button')
+      createModal().append(button)
+      button.focus()
+    } else {
+      dialog.open = false
+      if (action === 'reopen') dialog.open = true
+    }
+    await flush()
+    assert.equal(host.parentNode, null)
+    await app.resolveLookup()
+    assert.equal(app.hosts().length, 0)
+    assert.deepEqual(app.otherMessages, [])
+  })
+}
+
+test('a cancelled modal popover mount leaves no host or lookup', async t => {
+  const app = await startContent(t)
+  createModal().append(document.querySelector('p'))
+  // A cancelled beforetoggle returns normally without opening the popover.
+  window.HTMLElement.prototype.showPopover = () => {}
+  app.doubleClick()
+  await flush()
+  assert.deepEqual(app.queries, [])
+  assert.equal(app.hosts().length, 0)
 })
