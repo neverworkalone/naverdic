@@ -736,6 +736,28 @@ for (const [popupType, preferredWidth] of [['dictionary', 360], ['translation', 
   })
 }
 
+test('positions relative to a translated host as its client origin changes on scroll', async t => {
+  const {window} = new JSDOM()
+  t.after(() => window.close())
+  window.visualViewport = {width: 1000, height: 800, offsetLeft: 15, offsetTop: 25}
+  const controller = createPopupController({document: window.document, window})
+  controller.open({popupAnchor: {rect: {left: 185, right: 270, top: 248, bottom: 270}}})
+  const host = controller.getHost()
+  host.getBoundingClientRect = () => ({left: 55, top: 35})
+  await controller.update(POPUP_STATES.RESULT, [{word: 'dictionary'}])
+
+  const {style} = controller.getPopup()
+  assert.equal(style.left, '130px')
+  assert.equal(style.top, '247px')
+
+  window.scrollY = 100
+  host.getBoundingClientRect = () => ({left: 55, top: -65})
+  window.dispatchEvent(new window.Event('scroll'))
+  assert.equal(style.translate, '')
+  assert.equal(style.top, '247px')
+  controller.destroy()
+})
+
 test('coalesces scroll events, moves from the original position without measuring and cancels on close', async t => {
   const {window} = new JSDOM('<aside></aside>')
   t.after(() => window.close())

@@ -594,13 +594,13 @@ export function createPopupController({
       margin: popupOptions.margin,
       gap: popupOptions.gap
     })
+    // A translated root can move the fixed host as the document scrolls.
+    // Compare both points in client coordinates. Visual offsets only bound placement.
+    const hostRect = popupView.getHost().getBoundingClientRect()
     popupView.setPosition({
       ...position,
-      // The calculator works in document coordinates. The fixed host is
-      // anchored to the current visual viewport, so convert only the final
-      // coordinates before applying them to the shadow popup.
-      left: position.left - viewport.left,
-      top: position.top - viewport.top
+      left: position.left - viewport.scrollX - hostRect.left,
+      top: position.top - viewport.scrollY - hostRect.top
     })
   }
 
