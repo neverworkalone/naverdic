@@ -151,6 +151,81 @@ test('Escape during lookup prevents a late success from reopening the popup or r
   assert.deepEqual(app.otherMessages, [])
 })
 
+for (const phase of ['loading', 'visible']) {
+  for (const change of ['another occurrence', 'removal', 'identical replacement', 'edit']) {
+    test(`${phase} lookup loses its source on ${change} without following the selection`, async t => {
+      const app = await startContent(t)
+      const word = document.querySelector('p')
+      const other = word.cloneNode(true)
+      document.body.append(other)
+      app.doubleClick()
+      if (phase === 'visible') await app.resolveLookup()
+
+      if (change === 'another occurrence') {
+        window.getSelection().selectAllChildren(other)
+        document.dispatchEvent(new window.Event('selectionchange'))
+      } else if (change === 'removal') {
+        word.remove()
+      } else if (change === 'identical replacement') {
+        word.replaceWith(word.cloneNode(true))
+      } else {
+        word.firstChild.data = 'World'
+      }
+      await flush()
+      assert.equal(app.hosts().length, 0)
+      if (phase === 'loading') await app.resolveLookup()
+      assert.equal(app.hosts().length, 0)
+      assert.deepEqual(app.otherMessages.map(message => message.term), phase === 'visible' ? ['hello'] : [])
+    })
+  }
+}
+
+test('a response cannot use a new selection before selectionchange is delivered', async t => {
+  const app = await startContent(t)
+  const other = document.createElement('p')
+  other.textContent = 'World'
+  document.body.append(other)
+  app.doubleClick()
+  const popup = app.hosts()[0].shadowRoot.querySelector('.naverdic-popup')
+  window.getSelection().selectAllChildren(other)
+  await app.resolveLookup()
+  assert.equal(popup.dataset.state, 'loading')
+  assert.equal(app.hosts().length, 0)
+  assert.deepEqual(app.otherMessages, [])
+})
+
+test('a result waiting for styles cannot be revealed or recorded after losing its selection', async t => {
+  const app = await startContent(t)
+  const css = Promise.withResolvers()
+  chrome.runtime.getURL = name => name
+  t.mock.method(globalThis, 'fetch', () => css.promise)
+  app.doubleClick()
+  await app.resolveLookup()
+  const popup = app.hosts()[0].shadowRoot.querySelector('.naverdic-popup')
+  assert.equal(popup.style.visibility, 'hidden')
+  window.getSelection().removeAllRanges()
+  css.resolve({ok: false})
+  await flush()
+  assert.equal(popup.style.visibility, 'hidden')
+  assert.equal(app.hosts().length, 0)
+  assert.deepEqual(app.otherMessages, [])
+})
+
+test('a change immediately after reveal prevents the queued history message', async t => {
+  const app = await startContent(t)
+  app.doubleClick()
+  const popup = app.hosts()[0].shadowRoot.querySelector('.naverdic-popup')
+  const observer = new window.MutationObserver(() => {
+    if (popup.style.visibility === 'visible') window.getSelection().removeAllRanges()
+  })
+  observer.observe(popup, {attributeFilter: ['style']})
+  await app.resolveLookup()
+  observer.disconnect()
+  assert.equal(window.getSelection().rangeCount, 0)
+  assert.deepEqual(app.otherMessages, [])
+  assert.equal(app.hosts().length, 0)
+})
+
 // jsdom exposes dialog.open, but has no showModal() or native top layer.
 function createModal(parent = document.body) {
   const dialog = document.createElement('dialog')

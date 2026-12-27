@@ -1,3 +1,5 @@
+import {getSelectionText, normalizeSelectionText} from './content-interaction.mjs'
+
 const DEFAULT_POPUP_MARGIN = 10
 const DEFAULT_POPUP_GAP = 12
 const DEFAULT_POPUP_WIDTH = 360
@@ -105,22 +107,25 @@ function toDocumentRect(rect, windowLike) {
   }
 }
 
-export function getSelectionRect(selection) {
-  if (!selection || !selection.rangeCount) {
-    return null
-  }
-
+function firstRange(selection) {
   try {
-    const range = selection.getRangeAt(0)
-    const rect = range?.getBoundingClientRect?.()
-    if (!rect) {
-      return null
-    }
-
-    return normalizeRect(rect)
-  } catch (_error) {
+    return selection?.rangeCount ? selection.getRangeAt(0) : null
+  } catch {
     return null
   }
+}
+
+function rangeRect(range) {
+  try {
+    const rect = range?.getBoundingClientRect?.()
+    return rect ? normalizeRect(rect) : null
+  } catch {
+    return null
+  }
+}
+
+export function getSelectionRect(selection) {
+  return rangeRect(firstRange(selection))
 }
 
 export function getEventRect(event = {}) {
@@ -142,20 +147,112 @@ export function getEventRect(event = {}) {
   }
 }
 
-/**
- * Keep a live range callback when possible. A Range's client rect changes as
- * its frame scrolls or zooms; the event rect is retained as a safe fallback
- * when the selection disappears before a reposition pass.
- */
-export function createPopupAnchor({selection, event, window: windowLike} = {}) {
+function sameRange(left, right) {
+  return left?.startContainer === right.startContainer && left.startOffset === right.startOffset &&
+    left.endContainer === right.endContainer && left.endOffset === right.endOffset
+}
+
+// A removed element (including a <br>) is no longer in the range. Check
+// the two sides of the edit even when the user is selecting popup text.
+function editsRange(range, {type, target, previousSibling, nextSibling}) {
+  if (!range || type !== 'childList' || !range.intersectsNode(target)) return false
+  const afterStart = previousSibling
+    ? range.intersectsNode(previousSibling)
+    : range.isPointInRange(target, 0)
+  const beforeEnd = nextSibling
+    ? range.intersectsNode(nextSibling)
+    : range.isPointInRange(target, target.childNodes.length)
+  return afterStart && beforeEnd
+}
+
+// Track the selected text and the path that can move or detach it.
+function observeSource({node, range}, onChange) {
+  const doc = node.ownerDocument || node
+  const observer = new doc.defaultView.MutationObserver(records => {
+    const edited = records.some(record => editsRange(range, record))
+    if (edited || !node.isConnected || records.some(({type, target}) =>
+      type !== 'childList' || node.contains(target) || target === node.parentNode)) {
+      onChange(edited)
+    }
+  })
+  const options = {childList: true, attributeFilter: ['style', 'class', 'hidden']}
+  for (let current = node; current; current = current.parentNode || current.host) {
+    observer.observe(current, {...options, characterData: current === node})
+  }
+
+  // A selection can span several paragraphs directly under body. Watch just
+  // the branches it crosses, starting at the first boundary, not the page.
+  if (range && node.hasChildNodes()) {
+    let child = range.startContainer
+    if (child === node) {
+      child = node.childNodes[range.startOffset]
+    } else {
+      while (child.parentNode !== node) child = child.parentNode
+    }
+    for (; child && range.intersectsNode(child); child = child.nextSibling) {
+      if (child === doc.body || child === doc.documentElement) continue
+      observer.observe(child, {...options, characterData: true, subtree: true})
+    }
+  }
+  return () => observer.disconnect()
+}
+
+function captureSource(selection, event, range, text) {
+  const doc = range.startContainer.ownerDocument || range.startContainer
+  const target = event?.composedPath?.()[0]
+  const root = target?.getRootNode?.() || doc
+  // Chrome exposes a collapsed document range for controls and shadow text.
+  // Use the inner selection for identity, leaving document coordinates alone.
+  const field = root.activeElement
+  if (range.collapsed && field?.matches('input, textarea') && field.selectionEnd > field.selectionStart) {
+    const {selectionStart: start, selectionEnd: end} = field
+    return {
+      node: field,
+      intact: () => field.isConnected && field.ownerDocument === doc && field.getRootNode() === root &&
+        field.selectionStart === start && field.selectionEnd === end &&
+        normalizeSelectionText(field.value.slice(start, end)) === text,
+      matches: host => (root.activeElement === field || doc.activeElement === host) &&
+        sameRange(firstRange(selection), range)
+    }
+  }
+
+  const inner = range.collapsed && root.host ? root.getSelection?.() : null
+  const original = firstRange(inner)?.cloneRange() || range
+  const {startContainer, endContainer} = original
+  const sourceRoot = startContainer.getRootNode()
+  // Selection includes rendered line breaks (e.g. <br>), Range.toString does
+  // not. Compare each with its own snapshot, including during popup copy.
+  const domText = normalizeSelectionText(original.toString())
+  return {
+    node: original.commonAncestorContainer,
+    range: original,
+    intact: () => startContainer.isConnected && endContainer.isConnected &&
+      startContainer.getRootNode({composed: true}) === doc && startContainer.getRootNode() === sourceRoot &&
+      original.startContainer === startContainer && original.endContainer === endContainer &&
+      normalizeSelectionText(original.toString()) === domText,
+    matches: () => sameRange(firstRange(inner || selection), original)
+  }
+}
+
+export function createPopupAnchor({
+  selection, event, window: windowLike, text = getSelectionText(selection)
+} = {}) {
   const fallback = toDocumentRect(getEventRect(event), windowLike)
+  const range = firstRange(selection)?.cloneRange?.()
+  const source = range && captureSource(selection, event, range, text)
 
   return {
+    isValid(host) {
+      if (!source?.intact()) return false
+      const popupRoot = host?.shadowRoot
+      const inside = firstRange(popupRoot?.getSelection?.())
+      if (inside && inside.startContainer.getRootNode() === popupRoot) return true
+      return source.matches(host) && normalizeSelectionText(selection.toString()) === text
+    },
+    observe: source && (onChange => observeSource(source, onChange)),
     getRect() {
-      const selectionRect = getSelectionRect(selection)
-      return selectionRect
-        ? toDocumentRect(selectionRect, windowLike)
-        : fallback
+      const rect = range ? rangeRect(range) : getSelectionRect(selection)
+      return rect ? toDocumentRect(rect, windowLike) : fallback
     },
     fallback
   }

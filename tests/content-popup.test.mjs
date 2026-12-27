@@ -206,6 +206,80 @@ test('keeps a live selection anchor and falls back to the triggering event', () 
   assert.equal(anchor.getRect().left, 10)
 })
 
+function captureFrames(window) {
+  const frames = new Set()
+  window.requestAnimationFrame = callback => {
+    frames.add(callback)
+    return callback
+  }
+  window.cancelAnimationFrame = callback => frames.delete(callback)
+  function flushFrame() {
+    assert.equal(frames.size, 1)
+    const [callback] = frames
+    frames.clear()
+    callback()
+  }
+  return {frames, flushFrame}
+}
+
+test('source movement shares the scroll frame and pagehide cancels further observation', async t => {
+  const {window} = new JSDOM('<article><p>Hello</p></article>')
+  t.after(() => window.close())
+  const {document} = window
+  const {frames, flushFrame} = captureFrames(window)
+  const selection = window.getSelection()
+  const word = document.querySelector('p').firstChild
+  selection.setBaseAndExtent(word, 0, word, 5)
+  const article = document.querySelector('article')
+  window.Range.prototype.getBoundingClientRect = () => ({
+    left: 30, top: parseInt(article.style.top) || 100, width: 50, height: 20
+  })
+  const controller = createPopupController({document, window})
+  controller.open({popupAnchor: createPopupAnchor({selection, window})})
+  await new Promise(resolve => setImmediate(resolve))
+  flushFrame()
+  const move = async top => {
+    article.style.top = top
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  await move('150px')
+  assert.equal(frames.size, 1)
+  window.dispatchEvent(new window.Event('scroll'))
+  flushFrame()
+  assert.equal(controller.getPopup().style.translate, '0px 50px')
+
+  await move('180px')
+  assert.equal(frames.size, 1)
+  window.dispatchEvent(new window.Event('pagehide'))
+  await move('190px')
+  assert.equal(controller.getAnchor(), null)
+  assert.equal(frames.size, 0)
+})
+
+for (const change of ['a paragraph edit', 'line break removal']) {
+  test(`a multi-line selection is invalidated by ${change}`, async t => {
+    const {window} = new JSDOM('<p>One</p><p>Two</p><br><p>Three</p>')
+    t.after(() => window.close())
+    const {document} = window
+    const [first, middle, last] = document.querySelectorAll('p')
+    const selection = window.getSelection()
+    selection.setBaseAndExtent(first.firstChild, 0, last.firstChild, 5)
+    const controller = createPopupController({document, window})
+    controller.open({popupType: 'translation', popupAnchor: createPopupAnchor({selection, window})})
+    controller.update(POPUP_STATES.RESULT, '하나\n둘\n셋')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(controller.getPopup().style.visibility, 'visible')
+    if (change === 'a paragraph edit') {
+      middle.firstChild.data = 'Other'
+    } else {
+      // Like a Range, jsdom Selection does not include rendered line breaks.
+      document.querySelector('br').remove()
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(controller.isOpen(), false)
+  })
+}
+
 test('ignores a late response after a newer selection starts', async () => {
   const coordinator = createPopupRequestCoordinator()
   let resolveFirst
@@ -498,18 +572,7 @@ test('coalesces scroll events, moves from the original position without measurin
   const {window} = new JSDOM('<aside></aside>')
   t.after(() => window.close())
   const {document} = window
-  const frames = new Set()
-  window.requestAnimationFrame = callback => {
-    frames.add(callback)
-    return callback
-  }
-  window.cancelAnimationFrame = callback => frames.delete(callback)
-  function flushFrame() {
-    assert.equal(frames.size, 1)
-    const [callback] = frames
-    frames.clear()
-    callback()
-  }
+  const {frames, flushFrame} = captureFrames(window)
 
   const controller = createPopupController({document, window})
   let anchors = 0
