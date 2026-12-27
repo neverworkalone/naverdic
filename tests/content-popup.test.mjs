@@ -140,6 +140,27 @@ test('accounts for scroll and the visual viewport when calculating document boun
   assert.ok(position.top >= 275)
 })
 
+test('limits popup widths at the viewport margin boundaries', () => {
+  for (const [width, viewportWidth, margin, expected] of [
+    [360, 379, 10, 359],
+    [360, 380, 10, 360],
+    [360, 381, 10, 360],
+    [440, 459, 10, 439],
+    [440, 460, 10, 440],
+    [440, 461, 10, 440],
+    [360, 240, 15, 210],
+    [360, 20, 10, 1]
+  ]) {
+    const position = calculatePopupPosition({
+      anchorRect: {left: 30, top: 570},
+      popupSize: {width, height: 121},
+      viewport: {width: viewportWidth, height: 700},
+      margin
+    })
+    assert.equal(position.width, expected, `${width}px popup in ${viewportWidth}px viewport`)
+  }
+})
+
 test('limits tall results to the available side and returns a scroll budget', () => {
   const result = calculatePopupPosition({
     anchorRect: {left: 300, right: 360, top: 580, bottom: 600},
@@ -428,6 +449,50 @@ test('keeps the loading shell hidden and reveals only the settled result', async
   controller.close()
   dom.window.close()
 })
+
+for (const [popupType, preferredWidth] of [['dictionary', 360], ['translation', 440]]) {
+  test(`measures the ${popupType} at its display width before positioning it above the selection`, () => {
+    const {window} = new JSDOM()
+    let viewportWidth = 240
+    let widthReads = 0
+    window.visualViewport = {
+      height: 700,
+      get width() {
+        widthReads++
+        return viewportWidth
+      }
+    }
+    const controller = createPopupController({document: window.document, window})
+    controller.open({popupType, popupAnchor: {rect: {left: 30, right: 115, top: 573, bottom: 595}}})
+    const popup = controller.getPopup()
+    const measuredWidths = []
+    popup.getBoundingClientRect = () => {
+      const width = parseFloat(popup.style.width)
+      measuredWidths.push(width)
+      return {width, height: width === 220 ? 189 : 121}
+    }
+
+    widthReads = 0
+    const meaning = '단어의 길이와 줄바꿈을 확인하는 예시'
+    const meanings = [1, 2, 3, 4].map(order => ({order, value: meaning}))
+    controller.update(POPUP_STATES.RESULT, popupType === 'dictionary'
+      ? [{word: 'moderate', meanings}]
+      : meaning.repeat(4))
+    assert.deepEqual(measuredWidths, [220])
+    assert.equal(widthReads, 1)
+    assert.equal(popup.style.width, '220px')
+    assert.equal(popup.style.left, '10px')
+    assert.equal(popup.style.top, '372px')
+
+    viewportWidth = 1000
+    window.dispatchEvent(new window.Event('resize'))
+    assert.deepEqual(measuredWidths, [220, preferredWidth])
+    assert.equal(popup.style.width, `${preferredWidth}px`)
+    assert.equal(popup.style.top, '440px')
+    controller.destroy()
+    window.close()
+  })
+}
 
 test('repositions an above-anchor popup after failed audio is removed', async () => {
   const dom = new JSDOM('<!doctype html><body></body>', {url: 'https://example.com/'})

@@ -1,5 +1,6 @@
 import {
   calculatePopupPosition,
+  constrainPopupWidth,
   createPopupAnchor,
   getDocumentViewport
 } from './content-position.mjs'
@@ -312,16 +313,14 @@ function createPopupView({
     return popup
   }
 
-  function measure() {
+  function measure(viewport = getDocumentViewport(documentLike.defaultView)) {
     ensureMounted()
-    const popupWidth = getPopupWidth()
-    popup.style.width = `${popupWidth}px`
+    // Line wrapping must match the final placement before we read the height.
+    const width = constrainPopupWidth(getPopupWidth(), viewport.width, popupOptions.margin)
+    popup.style.width = `${width}px`
     popup.style.maxHeight = 'none'
     popup.style.setProperty('--naverdic-popup-max-height', '100000px')
     const rect = popup.getBoundingClientRect?.() || {}
-    const width = Number(rect.width) > 0
-      ? Number(rect.width)
-      : popupWidth
     const height = Number(rect.height) > 0
       ? Number(rect.height)
       : Number(popup.scrollHeight || body.scrollHeight || 0)
@@ -444,14 +443,14 @@ export function createPopupController({
       return
     }
 
+    const viewport = getDocumentViewport(windowLike)
     const position = calculatePopupPosition({
       anchorRect: rect,
-      popupSize: popupView.measure(),
-      viewport: getDocumentViewport(windowLike),
+      popupSize: popupView.measure(viewport),
+      viewport,
       margin: popupOptions.margin,
       gap: popupOptions.gap
     })
-    const viewport = position.viewport
     popupView.setPosition({
       ...position,
       // The calculator works in document coordinates. The fixed host is

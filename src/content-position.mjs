@@ -11,6 +11,15 @@ function positiveNumber(value, fallback = 0) {
   return normalized > 0 ? normalized : fallback
 }
 
+function normalizeMargin(margin) {
+  return Math.max(0, finiteNumber(margin, DEFAULT_POPUP_MARGIN))
+}
+
+export function constrainPopupWidth(width, viewportWidth, margin) {
+  const availableWidth = Math.max(1, viewportWidth - normalizeMargin(margin) * 2)
+  return Math.min(positiveNumber(width, DEFAULT_POPUP_WIDTH), availableWidth)
+}
+
 function clamp(value, minimum, maximum) {
   if (maximum < minimum) {
     return minimum
@@ -187,15 +196,10 @@ export function calculatePopupPosition({
 } = {}) {
   const anchor = normalizeRect(anchorRect)
   const normalizedViewport = normalizeRect(viewport)
-  const viewportWidth = Math.max(1, normalizedViewport.right - normalizedViewport.left)
   const viewportHeight = Math.max(1, normalizedViewport.bottom - normalizedViewport.top)
-  const normalizedMargin = Math.max(0, finiteNumber(margin, DEFAULT_POPUP_MARGIN))
+  const normalizedMargin = normalizeMargin(margin)
   const normalizedGap = Math.max(0, finiteNumber(gap, DEFAULT_POPUP_GAP))
-  const availableWidth = Math.max(1, viewportWidth - normalizedMargin * 2)
-  const width = Math.min(
-    positiveNumber(popupSize.width, DEFAULT_POPUP_WIDTH),
-    availableWidth
-  )
+  const width = constrainPopupWidth(popupSize.width, normalizedViewport.width, normalizedMargin)
   const height = Math.max(0, finiteNumber(popupSize.height))
 
   const belowAvailable = Math.max(
