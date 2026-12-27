@@ -32,7 +32,7 @@ function installDom() {
   for (const name of [
     'window', 'document', 'navigator', 'Node', 'Element', 'HTMLElement',
     'SVGElement', 'Event', 'CustomEvent', 'Text', 'Comment', 'Document',
-    'DocumentFragment', 'HTMLInputElement', 'HTMLButtonElement',
+    'DocumentFragment', 'ShadowRoot', 'HTMLInputElement', 'HTMLButtonElement',
     'HTMLFormElement', 'HTMLAudioElement', 'MutationObserver'
   ]) {
     exposeDomGlobal(name, dom.window[name])

@@ -30,6 +30,14 @@ See the [Help page](https://neverworkalone.github.io/naverdic/) for setup instru
 
 ## Development
 
+Use a Node.js version supported by the test tools (`^22.22.2 || ^24.15.0 || >=26.0.0`) and Yarn Classic 1.22.22.
+
+```bash
+yarn install --frozen-lockfile
+```
+
+Yarn warns about two version overrides under `js-beautify`, a dependency of Vue Test Utils. They keep `glob` and `minimatch` on patched versions. Remove the overrides once upstream accepts patched versions of both packages.
+
 ### Build the extension
 
 ```bash
