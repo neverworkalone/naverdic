@@ -11,7 +11,9 @@ export default defineConfig({
     port: 3000,
   },
   build: {
-    rollupOptions: {
+    // Keep the Chrome target used by the Vite 6 build.
+    target: 'chrome87',
+    rolldownOptions: {
       input: {
         index: resolve(projectRoot, 'index.html'),
         popup: resolve(projectRoot, 'popup.html'),
@@ -23,109 +25,37 @@ export default defineConfig({
     viteStaticCopy({
       targets: [
         {
-          src: 'src/background.js',
-          dest: '.'
-        },
-        {
-          src: 'src/background-handler.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/messaging.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/translation-engine.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/translation-provider.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/content.js',
-          dest: '.'
-        },
-        {
-          src: 'src/content-data.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/content-position.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/content-popup.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/popup-state.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/content-request.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/content-interaction.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/content-settings.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/recent-search.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/chrome-translator.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/settings.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/settings-v2.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/settings-v2-storage.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/settings-migration-v2.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/translation-settings.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/translation-testing.mjs',
-          dest: '.'
-        },
-        {
-          src: 'src/dictionary/parser.mjs',
-          dest: 'dictionary'
-        },
-        {
-          src: 'src/dictionary/normalizer.mjs',
-          dest: 'dictionary'
-        },
-        {
-          src: 'src/dictionary/result-model.mjs',
-          dest: 'dictionary'
-        },
-        {
-          src: 'src/content.css',
-          dest: '.'
-        },
-        {
-          src: 'src/_locales',
-          dest: '.'
-        },
+          src: [
+            'src/background.js',
+            'src/background-handler.mjs',
+            'src/messaging.mjs',
+            'src/translation-engine.mjs',
+            'src/translation-provider.mjs',
+            'src/content.js',
+            'src/content-data.mjs',
+            'src/content-position.mjs',
+            'src/content-popup.mjs',
+            'src/popup-state.mjs',
+            'src/content-request.mjs',
+            'src/content-interaction.mjs',
+            'src/content-settings.mjs',
+            'src/recent-search.mjs',
+            'src/chrome-translator.mjs',
+            'src/settings.mjs',
+            'src/settings-v2.mjs',
+            'src/settings-v2-storage.mjs',
+            'src/settings-migration-v2.mjs',
+            'src/translation-settings.mjs',
+            'src/translation-testing.mjs',
+            'src/dictionary/parser.mjs',
+            'src/dictionary/normalizer.mjs',
+            'src/dictionary/result-model.mjs',
+            'src/content.css',
+            'src/_locales'
+          ],
+          dest: '.',
+          rename: { stripBase: 1 }
+        }
       ]
     }),
     {

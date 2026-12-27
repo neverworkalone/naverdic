@@ -13,6 +13,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 let tempRoot
 let dom
 let mount
+let makeReactive
 let flushPromises
 let TranslationSettings
 
@@ -83,11 +84,12 @@ function createDraft(providerId = 'deepl-free') {
   const draft = createDefaultSettingsV2()
   draft.translation.enabled = true
   draft.translation.providerId = providerId
-  return draft
+  return makeReactive(draft)
 }
 
 before(async () => {
   installDom()
+  makeReactive = (await import('vue')).reactive
   tempRoot = await mkdtemp(path.join(projectRoot, '.tmp-naverdic-vue-tests-'))
   const textModuleUrl = await createTextModule()
   TranslationSettings = await compileVueModule('src/components/TranslationSettings.vue', {'/src/text.js': textModuleUrl})
