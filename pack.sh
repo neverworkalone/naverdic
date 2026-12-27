@@ -26,14 +26,11 @@ if [[ ! -x "$VITE_BIN" || ( "$MINIFY" == true && ! -x "$ESBUILD_BIN" ) ]]; then
 fi
 
 cd "$PROJECT_ROOT"
-"$VITE_BIN" build
+NAVERDIC_MINIFY="$MINIFY" "$VITE_BIN" build
 
-# Vite copies the raw service/content modules for development. The optional
-# release minification keeps the static modules declared by the manifest for
-# unpacked/content-script compatibility.
+# Vite bundles the classic content script for both unpacked and release builds.
 if [[ "$MINIFY" == true ]]; then
   "$ESBUILD_BIN" --bundle src/background.js --minify --format=esm --outfile="$DIST_DIR/background.js"
-  "$ESBUILD_BIN" --bundle src/content.js --minify --format=esm --outfile="$DIST_DIR/content.js"
   "$ESBUILD_BIN" --bundle src/content.css --minify --outfile="$DIST_DIR/content.css"
 fi
 

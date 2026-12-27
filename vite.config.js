@@ -1,3 +1,4 @@
+import { build as bundle } from 'esbuild'
 import vue from '@vitejs/plugin-vue'
 import { dirname, resolve } from 'path'
 import { defineConfig } from 'vite'
@@ -24,6 +25,23 @@ export default defineConfig({
   plugins: [
     viteStaticCopy({
       targets: [
+        {
+          src: 'src/contentWrapper.js',
+          dest: '.',
+          rename: { stripBase: 1 },
+          // Start the frame's settings read at injection, without a module fetch.
+          async transform(_, entry) {
+            const result = await bundle({
+              entryPoints: [entry],
+              bundle: true,
+              format: 'iife',
+              target: 'chrome87',
+              minify: process.env.NAVERDIC_MINIFY === 'true',
+              write: false
+            })
+            return result.outputFiles[0].text
+          }
+        },
         {
           src: [
             'src/background.js',
