@@ -1,0 +1,36 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: naverdic-required
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Install locked dependencies
+        run: corepack yarn install --frozen-lockfile --non-interactive
+      - name: Check JavaScript, Vue and locales
+        run: corepack yarn lint
+      - name: Run all tests
+        run: corepack yarn test
+      - name: Build and validate extension and ZIP
+        env:
+          NAVERDIC_ZIP_DIR: ${{ runner.temp }}/naverdic
+        run: corepack yarn package
