@@ -494,10 +494,59 @@ test('renders common states inside an isolated shadow popup and closes on outsid
   dom.window.close()
 })
 
+test('only the owned host overrides important page display rules', t => {
+  const {window} = new JSDOM('<style>html > div, #popupFrame { display: none !important }</style>')
+  t.after(() => window.close())
+  const {document} = window
+  const controller = createPopupController({document, window})
+  controller.open()
+  const host = controller.getHost()
+  assert.equal(host.id, 'popupFrame')
+  assert.equal(window.getComputedStyle(host).display, 'block')
+  assert.equal(host.style.getPropertyPriority('display'), 'important')
+  controller.close()
+  assert.equal(host.isConnected, false)
+})
+
+test('Escape cancels a pending reveal but passes through an unrenderable result', async t => {
+  const {window} = new JSDOM()
+  t.after(() => window.close())
+  const {document} = window
+  const css = Promise.withResolvers()
+  const controller = createPopupController({document, window, loadStylesheet: () => css.promise})
+  const escape = () => document.dispatchEvent(new window.KeyboardEvent('keydown', {
+    key: 'Escape', cancelable: true
+  }))
+  controller.open()
+  const pending = controller.update(POPUP_STATES.RESULT, [{word: 'hello'}])
+  assert.equal(escape(), false)
+  css.resolve('')
+  assert.equal(await pending, undefined)
+  assert.equal(controller.isOpen(), false)
+
+  for (const change of ['none', 'missing host box', 'invisible popup', 'zero area']) {
+    controller.open()
+    const host = controller.getHost()
+    const popup = controller.getPopup()
+    // A healthy fixed host has one zero-sized box. Only its contents have area.
+    host.getClientRects = () => [{width: 0, height: 0}]
+    popup.checkVisibility = () => true
+    popup.getBoundingClientRect = () => ({width: 360, height: 64})
+    assert.equal(await controller.update(POPUP_STATES.RESULT, [{word: 'hello'}]), true)
+    if (change === 'missing host box') host.getClientRects = () => []
+    if (change === 'invisible popup') popup.checkVisibility = () => false
+    if (change === 'zero area') popup.getBoundingClientRect = () => ({width: 0, height: 0})
+    assert.equal(escape(), change !== 'none', change)
+    assert.equal(controller.isOpen(), false)
+    assert.equal(host.isConnected, false)
+  }
+})
+
 test('preserves the site popupFrame and its clicks across repeated opens and closes', () => {
   const {window} = new JSDOM('<div id="popupFrame" data-naverdic-popup="true">site</div>')
   const {document} = window
   const original = document.getElementById('popupFrame')
+  const originalMarkup = original.outerHTML
   let clicks = 0
   original.addEventListener('click', () => clicks++)
   const controller = createPopupController({document, window})
@@ -509,6 +558,8 @@ test('preserves the site popupFrame and its clicks across repeated opens and clo
     assert.equal(controller.getHost(), host)
     assert.equal(document.getElementById('popupFrame'), original)
     assert.equal(host.id, '')
+    assert.equal(host.style.getPropertyPriority('display'), 'important')
+    assert.equal(original.outerHTML, originalMarkup)
     assert.equal(document.querySelectorAll('[data-naverdic-popup]').length, 2)
 
     if (dismiss === 'outside') {
@@ -519,6 +570,7 @@ test('preserves the site popupFrame and its clicks across repeated opens and clo
     assert.equal(controller.isOpen(), false)
     assert.equal(host.isConnected, false)
     assert.equal(document.getElementById('popupFrame'), original)
+    assert.equal(original.outerHTML, originalMarkup)
     document.getElementById('popupFrame').click()
   }
   assert.equal(clicks, 2)

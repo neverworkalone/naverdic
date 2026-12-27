@@ -322,6 +322,49 @@ for (const action of ['close', 'reopen', 'replace ancestor', 'another modal']) {
   })
 }
 
+test('a result without a visible popup is discarded before recording history', async t => {
+  const app = await startContent(t)
+  app.doubleClick()
+  const [host] = app.hosts()
+  host.getClientRects = () => [{width: 0, height: 0}]
+  host.shadowRoot.querySelector('.naverdic-popup').checkVisibility = () => false
+  await app.resolveLookup()
+  assert.equal(app.hosts().length, 0)
+  assert.deepEqual(app.otherMessages, [])
+})
+
+for (const action of ['hidePopover', 'reinsert']) {
+  test(`closing the manual popover via ${action} cancels the lookup but keeps the dialog`, async t => {
+    const app = await startContent(t)
+    const dialog = createModal()
+    dialog.append(document.querySelector('p'))
+    let popoverOpen = false
+    window.HTMLElement.prototype.showPopover = function () {
+      popoverOpen = true
+      const matches = this.matches.bind(this)
+      this.matches = selector => selector === ':popover-open' ? popoverOpen : matches(selector)
+    }
+    app.doubleClick()
+    const [host] = app.hosts()
+    assert.equal(host.popover, 'manual')
+    if (action === 'hidePopover') {
+      host.dispatchEvent(new window.ToggleEvent('beforetoggle', {oldState: 'open', newState: 'closed'}))
+    } else {
+      // Removing and reinserting a popover closes it without a beforetoggle event.
+      popoverOpen = false
+      dialog.append(host)
+      await flush()
+    }
+    assert.equal(host.isConnected, false)
+    assert.equal(host.style.getPropertyPriority('display'), '')
+    assert.equal(host.style.display, 'none')
+    assert.equal(dialog.open, true)
+    await app.resolveLookup()
+    assert.equal(app.hosts().length, 0)
+    assert.deepEqual(app.otherMessages, [])
+  })
+}
+
 test('a cancelled modal popover mount leaves no host or lookup', async t => {
   const app = await startContent(t)
   createModal().append(document.querySelector('p'))
