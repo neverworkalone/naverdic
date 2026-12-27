@@ -2,11 +2,14 @@
 
 Scope: implementation, bug fixes, and validation for `neverworkalone/naverdic`.
 
+Use this file for implementation and author follow-up. [REVIEW.md](REVIEW.md) alone defines the two-stage PR review and merge procedure.
+
 Core principle: **Preserve existing behavior. Reproduce failures before changing code, then verify the fix under the same conditions.**
 
 ## 1. Scope
 
 * Confirm the target repository, branch/commit, requested scope, and current working changes before starting.
+* Start new work from the latest remote `master` unless the user specifies another base. Continue existing work and PR fixes on their original branch.
 * DO NOT overwrite unfinished user work.
 * Treat Translight as a separate product and repository. DO NOT automatically carry over its features, settings, or product decisions.
 * Use current code and tests to establish existing behavior.
@@ -52,6 +55,7 @@ DO NOT make a test pass by weakening expectations, removing reproduction conditi
 ## 4. Test Integrity and Performance
 
 * Tests MUST exercise production code.
+* Extend existing coverage for realistic failures in supported paths. For a shared defect, fix the common cause and keep the smallest regression that fails before the fix and passes afterward.
 * DO NOT reimplement the fix inside the test or mock the function under test into succeeding.
 * Mock only required boundaries such as external providers, storage, time, or deterministic layout values.
 * Avoid repeated global DOM scans, duplicate event handling, redundant rendering, and work that survives teardown.
@@ -80,13 +84,12 @@ Clearly distinguish between:
 
 Passing the full automated test suite alone does NOT prove that a browser-visible issue is resolved.
 
-## Review Feedback
+## 6. PRs and Review Feedback
 
-When asked to check PR review comments, evaluate the feedback rather than merely summarizing it: fix findings you agree with, and explain your reasoning when you disagree.
+Create or update a ready-for-review PR when appropriate. Creating, pushing to, or monitoring a PR keeps you in the author role. Never request a review, review your own work, or merge your own PR.
 
-* Read all current review comments and threads.
-* Evaluate each comment against the current code and PR head.
-* If you agree with the finding, fix it and run the relevant validation.
-* If you disagree, explain why with concrete technical reasoning instead of changing the code.
-* Push confirmed fixes to the existing PR.
-* DO NOT self-review or merge the PR unless explicitly asked.
+* Check immediately after PR creation and each push, then every five minutes using supported scheduling. Stop when the PR is merged or closed, or monitoring is canceled. Report any execution limits. Never use shell sleeps or rapid polling.
+* Read the complete batch of reviews, conversation comments and inline threads. Track processed feedback by review or comment and revision to avoid duplicate fixes and replies.
+* Assess each `-1` and other actionable feedback against the requirements and current HEAD. Fix accepted findings together, validate the changes, and push to the same PR.
+* Reply once per actionable blocking review with the fix and validation evidence or a concrete reason for disagreement. A rebuttal can be reconsidered on the same HEAD. Escalate unresolved decisions to the owner.
+* A `+1` needs no author action. Continue monitoring silently. Do not acknowledge a pass with a comment, commit, status update or request for another review.
