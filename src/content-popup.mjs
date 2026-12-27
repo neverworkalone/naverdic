@@ -140,15 +140,7 @@ function renderDictionary(documentLike, container, entries, onAudioFailure) {
       audio.src = entry.audioUrl
       audio.setAttribute('controlslist', 'nodownload')
       audio.setAttribute('aria-label', `${entry.word} audio`)
-      audio.addEventListener('error', () => {
-        if (audio.dataset.failed === 'true') {
-          return
-        }
-
-        audio.dataset.failed = 'true'
-        audioWrapper.remove?.()
-        onAudioFailure?.()
-      })
+      audio.addEventListener('error', () => onAudioFailure(audio, audioWrapper), {once: true})
       audioWrapper.appendChild(audio)
       title.appendChild(audioWrapper)
     }
@@ -189,10 +181,8 @@ function createPopupView({
   const popupOptions = {...DEFAULT_POPUP_OPTIONS, ...options}
   let popupType = 'dictionary'
   let host = null
-  let shadowRoot = null
   let popup = null
   let body = null
-  let style = null
   let stylesPromise = null
   let layoutChangeHandler = null
 
@@ -209,9 +199,10 @@ function createPopupView({
       return host
     }
 
-    documentLike.getElementById?.('popupFrame')?.remove?.()
     host = documentLike.createElement('div')
-    host.id = 'popupFrame'
+    if (!documentLike.getElementById?.('popupFrame')) {
+      host.id = 'popupFrame'
+    }
     host.dataset.naverdicPopup = 'true'
     host.style.cssText = [
       'all: initial',
@@ -225,8 +216,8 @@ function createPopupView({
       'pointer-events: none'
     ].join(';')
 
-    shadowRoot = host.attachShadow({mode: 'open'})
-    style = documentLike.createElement('style')
+    const shadowRoot = host.attachShadow({mode: 'open'})
+    const style = documentLike.createElement('style')
     style.textContent = FALLBACK_CSS
     shadowRoot.appendChild(style)
 
@@ -252,20 +243,24 @@ function createPopupView({
 
     stylesPromise = Promise.resolve()
       .then(() => loadStylesheet())
+      .catch(() => FALLBACK_CSS)
       .then(css => {
-        if (style && host) {
+        if (host === shadowRoot.host) {
           style.textContent = css || FALLBACK_CSS
-          layoutChangeHandler?.()
-        }
-      })
-      .catch(() => {
-        if (style && host) {
-          style.textContent = FALLBACK_CSS
           layoutChangeHandler?.()
         }
       })
 
     return host
+  }
+
+  function handleAudioFailure(audio, wrapper) {
+    if (!body?.contains(audio)) {
+      return
+    }
+
+    wrapper.remove()
+    layoutChangeHandler?.()
   }
 
   function update({type = 'dictionary', state = POPUP_STATES.LOADING, data} = {}) {
@@ -308,7 +303,7 @@ function createPopupView({
         documentLike,
         body,
         Array.isArray(data) ? data : [],
-        () => layoutChangeHandler?.()
+        handleAudioFailure
       )
     } else {
       renderTranslation(documentLike, body, data)
@@ -372,10 +367,8 @@ function createPopupView({
     stylesPromise = null
     host?.remove?.()
     host = null
-    shadowRoot = null
     popup = null
     body = null
-    style = null
     popupType = 'dictionary'
   }
 
