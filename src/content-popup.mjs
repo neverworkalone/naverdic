@@ -174,6 +174,25 @@ function renderStatus(documentLike, container, className, text, role = 'status')
   container.appendChild(status)
 }
 
+function isModalDialog(node) {
+  return node?.localName === 'dialog' && node.open && node.matches(':modal')
+}
+
+export function findPopupModal(event, selection) {
+  // The composed path starts at the innermost target, including across open shadow roots.
+  const modal = event?.composedPath?.().find(isModalDialog)
+  if (modal) {
+    return modal
+  }
+
+  for (let node = selection?.anchorNode; node; node = node.parentNode || node.host) {
+    if (isModalDialog(node)) {
+      return node
+    }
+  }
+  return null
+}
+
 function createPopupView({
   document: documentLike = globalThis.document,
   loadStylesheet = loadDefaultStylesheet,
@@ -211,7 +230,7 @@ function createPopupView({
     return Number(popupOptions.width) || DEFAULT_POPUP_OPTIONS.width
   }
 
-  function ensureMounted() {
+  function ensureMounted(modal) {
     if (host) {
       return host
     }
@@ -255,8 +274,25 @@ function createPopupView({
     popup.style.color = popupOptions.fontColor
     popup.style.fontSize = `${popupOptions.fontSizePt}pt`
 
-    const mountTarget = documentLike.documentElement || documentLike.body
+    const mountTarget = modal || documentLike.documentElement || documentLike.body
     mountTarget?.appendChild(host)
+    if (!host.isConnected) {
+      return null
+    }
+
+    // Stay inside the dialog's interactive subtree, but outside its clipping
+    // and transformed containing block. A manual popover leaves dismissal to the site.
+    if (modal && host.showPopover) {
+      host.popover = 'manual'
+      try {
+        host.showPopover()
+      } catch {
+        return null
+      }
+      if (!host.matches(':popover-open') || !isModalDialog(modal) || host.parentNode !== modal) {
+        return null
+      }
+    }
 
     stylesPromise = Promise.resolve()
       .then(() => loadStylesheet())
@@ -456,6 +492,8 @@ export function createPopupController({
   let open = false
   let destroyed = false
   let anchor = null
+  let modal = null
+  let modalObserver = null
   let type = 'dictionary'
   let frameId = null
   let listenersBound = false
@@ -543,8 +581,35 @@ export function createPopupController({
 
   function handleKeydown(event) {
     if (event?.key === 'Escape' || event?.key === 'Esc') {
+      if (modal && !eventIsInside(event)) {
+        return
+      }
       event.preventDefault?.()
       close('escape')
+    }
+  }
+
+  function handleFocusIn(event) {
+    const focusedModal = findPopupModal(event)
+    if (focusedModal && focusedModal !== modal) {
+      close('modal-replaced')
+    }
+  }
+
+  function watchModal(host) {
+    modalObserver = new windowLike.MutationObserver(records => {
+      // close() and showModal() can run in the same turn, before delivery.
+      const reopened = records.some(record => record.attributeName === 'open' && record.oldValue === null)
+      if (reopened || !isModalDialog(modal) || !host.isConnected || host.parentNode !== modal) {
+        close('modal-closed')
+      }
+    })
+    modalObserver.observe(modal, {
+      attributeFilter: ['open'], attributeOldValue: true, childList: true
+    })
+    // Catch removal of any ancestor without observing the entire document subtree.
+    for (let node = modal.parentNode; node; node = node.parentNode || node.host) {
+      modalObserver.observe(node, {childList: true})
     }
   }
 
@@ -558,6 +623,10 @@ export function createPopupController({
     }
 
     const host = popupView.getHost()
+    if (modal) {
+      watchModal(host)
+    }
+    documentLike.addEventListener?.('focusin', handleFocusIn, true)
     host?.addEventListener('pointerdown', stopPopupEvent)
     host?.addEventListener('mousedown', stopPopupEvent)
     host?.addEventListener('mousemove', stopPopupEvent)
@@ -579,6 +648,9 @@ export function createPopupController({
     }
 
     const host = popupView.getHost()
+    modalObserver?.disconnect()
+    modalObserver = null
+    documentLike.removeEventListener?.('focusin', handleFocusIn, true)
     host?.removeEventListener('pointerdown', stopPopupEvent)
     host?.removeEventListener('mousedown', stopPopupEvent)
     host?.removeEventListener('mousemove', stopPopupEvent)
@@ -597,22 +669,31 @@ export function createPopupController({
   function openPopup({
     popupType = 'dictionary',
     popupAnchor,
+    popupModal = null,
     onPopupClose
   } = {}) {
     if (destroyed) {
-      return
+      return false
+    }
+    if (open && modal !== popupModal) {
+      close('modal-replaced')
     }
 
+    modal = popupModal
     type = popupType
     anchor = popupAnchor
     onClose = onPopupClose || null
     open = true
-    popupView.mount()
+    if (!popupView.mount(modal)) {
+      close('mount-failed')
+      return false
+    }
     popupView.update({type, state: POPUP_STATES.LOADING})
     popupView.setVisibility('hidden')
     visibilityRevision += 1
     bindListeners()
     reposition()
+    return true
   }
 
   function update(state, data) {
@@ -635,6 +716,8 @@ export function createPopupController({
     }
 
     open = false
+    anchor = null
+    modal = null
     visibilityRevision += 1
     if (frameId !== null) {
       const cancelFrame = windowLike?.cancelAnimationFrame

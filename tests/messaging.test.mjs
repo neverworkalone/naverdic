@@ -417,6 +417,20 @@ test('runtime sender handles lastError, invalid responses, timeout, and duplicat
   assert.deepEqual(promiseResponse, success)
 })
 
+test('aborting the local runtime wait ignores late delivery and skips pre-cancelled sends', async () => {
+  const controller = new AbortController()
+  const callbacks = []
+  const runtime = {sendMessage(_request, done) { callbacks.push(done) }}
+  const send = () => sendRuntimeMessage(runtime, dictionaryRequest(), {signal: controller.signal})
+
+  const pending = send()
+  controller.abort()
+  callbacks[0](createSuccessResponse({}))
+  assert.equal((await pending).error.code, MESSAGE_ERROR_CODES.ABORTED)
+  assert.equal((await send()).error.code, MESSAGE_ERROR_CODES.ABORTED)
+  assert.equal(callbacks.length, 1)
+})
+
 test('respondOnce and failure reporting prevent duplicate or silent handling', () => {
   const sent = []
   const respond = respondOnce(response => sent.push(response))

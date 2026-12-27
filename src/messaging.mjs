@@ -15,6 +15,7 @@ export const MESSAGE_ERROR_CODES = Object.freeze({
   NETWORK_ERROR: 'NETWORK_ERROR',
   RUNTIME_ERROR: 'RUNTIME_ERROR',
   TIMEOUT: 'TIMEOUT',
+  ABORTED: 'ABORTED',
   INTERNAL_ERROR: 'INTERNAL_ERROR'
 })
 
@@ -155,23 +156,25 @@ function getRuntimeLastError(runtime) {
 export function sendRuntimeMessage(
   runtime,
   request,
-  {timeoutMs = DEFAULT_MESSAGE_TIMEOUT_MS} = {}
+  {timeoutMs = DEFAULT_MESSAGE_TIMEOUT_MS, signal} = {}
 ) {
   return new Promise(resolve => {
     let settled = false
     let timeoutId = null
 
     const complete = response => {
+      // Chrome still delivers the callback after a local cancellation.
+      const lastError = getRuntimeLastError(runtime)
       if (settled) {
         return
       }
 
       settled = true
+      signal?.removeEventListener?.('abort', abort)
       if (timeoutId !== null) {
         clearTimeout(timeoutId)
       }
 
-      const lastError = getRuntimeLastError(runtime)
       if (lastError) {
         resolve(createErrorResponse(
           MESSAGE_ERROR_CODES.RUNTIME_ERROR,
@@ -187,6 +190,16 @@ export function sendRuntimeMessage(
           'The message response did not match the expected contract.'
         ))
     }
+
+    const abort = () => complete(createErrorResponse(
+      MESSAGE_ERROR_CODES.ABORTED,
+      'The message request was cancelled.'
+    ))
+    if (signal?.aborted) {
+      abort()
+      return
+    }
+    signal?.addEventListener?.('abort', abort, {once: true})
 
     const normalizedTimeout = Number(timeoutMs)
     if (Number.isFinite(normalizedTimeout) && normalizedTimeout > 0) {

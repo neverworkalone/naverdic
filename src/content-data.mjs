@@ -136,7 +136,8 @@ export function createInlinePopupDataClient({
         createDictionaryMessage({
           method: 'GET',
           url: buildNaverApiUrl(query)
-        })
+        }),
+        {signal}
       ),
       signal
     )
@@ -183,7 +184,8 @@ export function createInlinePopupDataClient({
             text: [text],
             targetLanguage: config.targetLanguage
           }
-        })
+        }),
+        {signal}
       ),
       signal
     )
