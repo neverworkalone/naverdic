@@ -127,7 +127,7 @@ export function createInlinePopupDataClient({
   getChromeTranslatorRuntime,
   sendMessage = sendRuntimeMessage
 } = {}) {
-  async function lookupDictionary(query, {signal} = {}) {
+  async function lookupDictionary(query, {signal, requestId} = {}) {
     throwIfAborted(signal)
 
     const response = await awaitWithAbort(
@@ -135,7 +135,8 @@ export function createInlinePopupDataClient({
         runtime,
         createDictionaryMessage({
           method: 'GET',
-          url: buildNaverApiUrl(query)
+          url: buildNaverApiUrl(query),
+          requestId
         }),
         {signal}
       ),

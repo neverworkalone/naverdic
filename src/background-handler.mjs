@@ -157,6 +157,19 @@ export function validateMessageRequest(request) {
     )
   }
 
+  if (request.action === MESSAGE_ACTIONS.CANCEL_DICTIONARY ||
+      (request.action === MESSAGE_ACTIONS.DICTIONARY && request.requestId !== undefined)) {
+    if (!Number.isSafeInteger(request.requestId) || request.requestId <= 0) {
+      return createErrorResponse(
+        MESSAGE_ERROR_CODES.INVALID_REQUEST,
+        'A positive integer dictionary request ID is required.'
+      )
+    }
+    if (request.action === MESSAGE_ACTIONS.CANCEL_DICTIONARY) {
+      return null
+    }
+  }
+
   if (request.action === MESSAGE_ACTIONS.RECENT_SEARCH) {
     if (request.operation === 'clear') {
       return null
@@ -301,6 +314,10 @@ function effectiveTimeout(timeoutMs) {
     : DEFAULT_MESSAGE_TIMEOUT_MS
 }
 
+function createFetchController() {
+  return typeof AbortController === 'function' ? new AbortController() : null
+}
+
 /**
  * Race a background fetch and response processing against one bounded
  * deadline. The optional responseHandler is used to parse the body while the
@@ -313,12 +330,10 @@ export async function fetchWithTimeout(
   url,
   options,
   timeoutMs,
-  responseHandler = response => response
+  responseHandler = response => response,
+  controller = createFetchController()
 ) {
   const timeout = effectiveTimeout(timeoutMs)
-  const controller = typeof AbortController === 'function'
-    ? new AbortController()
-    : null
   const fetchOptions = {...options}
 
   if (controller) {
@@ -326,23 +341,26 @@ export async function fetchWithTimeout(
   }
 
   let timeoutId = null
-  let rejectTimeout
-  const timeoutPromise = new Promise((_resolve, reject) => {
-    rejectTimeout = reject
+  let onAbort
+  const interruption = new Promise((_resolve, reject) => {
+    onAbort = () => reject(controller.signal.reason)
+    controller?.signal.addEventListener('abort', onAbort, {once: true})
     timeoutId = setTimeout(() => {
+      // Settle the deadline before aborting fetch or an in-progress JSON read.
+      reject(timeoutError())
       controller?.abort()
-      rejectTimeout(timeoutError())
     }, timeout)
   })
   const fetchPromise = Promise.resolve().then(() => fetchFn(url, fetchOptions))
 
   try {
-    const response = await Promise.race([fetchPromise, timeoutPromise])
+    const response = await Promise.race([fetchPromise, interruption])
     return await Promise.race([
       Promise.resolve().then(() => responseHandler(response)),
-      timeoutPromise
+      interruption
     ])
   } finally {
+    controller?.signal.removeEventListener('abort', onAbort)
     if (timeoutId !== null) {
       clearTimeout(timeoutId)
     }
@@ -371,6 +389,10 @@ function httpErrorResponse(response) {
 }
 
 function networkErrorResponse(error) {
+  if (error?.code === MESSAGE_ERROR_CODES.ABORTED) {
+    return createErrorResponse(MESSAGE_ERROR_CODES.ABORTED, error.message)
+  }
+
   if (error?.code === MESSAGE_ERROR_CODES.TIMEOUT || error?.name === 'AbortError') {
     return createErrorResponse(
       MESSAGE_ERROR_CODES.TIMEOUT,
@@ -485,6 +507,19 @@ async function handleProviderTranslation(request, {fetchFn, timeoutMs} = {}) {
   }
 }
 
+// Coordinator IDs are local to one document. Only Chrome can supply the owner.
+function dictionaryRequestKey(sender, requestId) {
+  const tabId = sender?.tab?.id
+  const frameId = sender?.frameId
+  const documentId = sender?.documentId
+  if (requestId === undefined || !Number.isSafeInteger(tabId) || tabId < 0 ||
+      !Number.isSafeInteger(frameId) || frameId < 0 ||
+      typeof documentId !== 'string' || !documentId.trim()) {
+    return null
+  }
+  return JSON.stringify([tabId, documentId, frameId, requestId])
+}
+
 /**
  * Handle one message independently of chrome.* so all boundary cases can be
  * tested without loading a service-worker global in Node.
@@ -494,6 +529,8 @@ export async function handleBackgroundMessage(
   {
     fetchFn = globalThis.fetch,
     timeoutMs = DEFAULT_MESSAGE_TIMEOUT_MS,
+    sender,
+    pendingDictionaries,
     storage = globalThis.chrome?.storage
   } = {}
 ) {
@@ -520,6 +557,22 @@ export async function handleBackgroundMessage(
     })
   }
 
+  const key = dictionaryRequestKey(sender, request.requestId)
+  const pending = key && pendingDictionaries?.get(key)
+  if (request.action === MESSAGE_ACTIONS.CANCEL_DICTIONARY) {
+    if (!pending || pending.signal.aborted) {
+      return createSuccessResponse(false)
+    }
+    const error = new Error('The inline dictionary request was cancelled.')
+    error.code = MESSAGE_ERROR_CODES.ABORTED
+    pending.abort(error)
+    return createSuccessResponse(true)
+  }
+
+  if (pending) {
+    return createErrorResponse(MESSAGE_ERROR_CODES.INVALID_REQUEST, 'Duplicate dictionary request ID.')
+  }
+
   if (typeof fetchFn !== 'function') {
     return createErrorResponse(
       MESSAGE_ERROR_CODES.INTERNAL_ERROR,
@@ -527,6 +580,10 @@ export async function handleBackgroundMessage(
     )
   }
 
+  const controller = createFetchController()
+  if (key && controller) {
+    pendingDictionaries?.set(key, controller)
+  }
   let result
   try {
     result = await fetchWithTimeout(
@@ -551,10 +608,15 @@ export async function handleBackgroundMessage(
         }
 
         return {response, data}
-      }
+      },
+      controller
     )
   } catch (error) {
     return networkErrorResponse(error)
+  } finally {
+    if (key) {
+      pendingDictionaries?.delete(key)
+    }
   }
 
   const response = result?.response
@@ -587,11 +649,12 @@ export function registerBackgroundListener(
 
   observeRecentSearchSettings(storage)
 
-  const listener = (request, _sender, sendResponse) => {
+  const pendingDictionaries = new Map()
+  const listener = (request, sender, sendResponse) => {
     const respond = respondOnce(sendResponse)
 
     Promise.resolve()
-      .then(() => handler(request))
+      .then(() => handler(request, {sender, pendingDictionaries}))
       .then(respond)
       .catch(() => respond(createErrorResponse(
         MESSAGE_ERROR_CODES.INTERNAL_ERROR,

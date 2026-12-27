@@ -6,6 +6,7 @@ import {
   MESSAGE_ACTIONS,
   MESSAGE_CONTRACTS,
   MESSAGE_ERROR_CODES,
+  createCancelDictionaryRequest,
   createClearRecentSearchRequest,
   createDictionaryRequest,
   createErrorResponse,
@@ -41,6 +42,20 @@ function dictionaryRequest(overrides = {}) {
     url: 'https://en.dict.naver.com/api3/enko/search?query=hello',
     ...overrides
   })
+}
+
+const owner = {tab: {id: 8}, frameId: 0, documentId: 'doc-1'}
+const inline = dictionaryRequest({requestId: 1})
+const cancel = createCancelDictionaryRequest({requestId: 1})
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+function backgroundChannel() {
+  const listener = registerBackgroundListener({onMessage: {addListener() {}}})
+  return (request, sender = owner) => {
+    const replies = []
+    assert.equal(listener(request, sender, response => replies.push(response)), true)
+    return replies
+  }
 }
 
 function translationRequest(overrides = {}) {
@@ -153,10 +168,12 @@ function createRecentStorage({enabled = true, local = new AsyncStorageArea()} = 
 test('documents the existing actions and creates their request envelopes', () => {
   assert.deepEqual(MESSAGE_ACTIONS, {
     DICTIONARY: 'endic',
+    CANCEL_DICTIONARY: 'cancel-endic',
     TRANSLATION: 'translation',
     RECENT_SEARCH: 'recent-search'
   })
   assert.ok(MESSAGE_CONTRACTS.endic.request.includes("action: 'endic'"))
+  assert.ok(MESSAGE_CONTRACTS['cancel-endic'].request.includes('requestId'))
   assert.ok(MESSAGE_CONTRACTS.translation.response.includes('TranslationResponse'))
   assert.ok(MESSAGE_CONTRACTS['recent-search'].request.includes("action: 'recent-search'"))
 
@@ -165,6 +182,8 @@ test('documents the existing actions and creates their request envelopes', () =>
     method: 'GET',
     url: 'https://en.dict.naver.com/api3/enko/search?query=hello'
   })
+  assert.deepEqual(inline, {...dictionaryRequest(), requestId: 1})
+  assert.deepEqual(cancel, {action: 'cancel-endic', requestId: 1})
   assert.deepEqual(translationRequest(), {
     action: 'translation',
     method: 'POST',
@@ -203,6 +222,7 @@ test('rejects unknown and incomplete requests before calling fetch', async () =>
     [{action: 'endic', method: 'GET'}, MESSAGE_ERROR_CODES.MISSING_PAYLOAD],
     [{action: 'endic', method: 'POST', url: 'https://example.com'}, MESSAGE_ERROR_CODES.INVALID_REQUEST],
     [{action: 'endic', method: 'GET', url: 'not-a-url'}, MESSAGE_ERROR_CODES.INVALID_REQUEST],
+    [{action: 'cancel-endic'}, MESSAGE_ERROR_CODES.INVALID_REQUEST],
     [{action: 'recent-search', operation: 'record'}, MESSAGE_ERROR_CODES.MISSING_PAYLOAD],
     [{action: 'recent-search', operation: 'unknown', term: 'hello'}, MESSAGE_ERROR_CODES.INVALID_REQUEST],
     [translationRequest({key: ''}), MESSAGE_ERROR_CODES.MISSING_PAYLOAD],
@@ -216,8 +236,126 @@ test('rejects unknown and incomplete requests before calling fetch', async () =>
     assert.equal(response.error.code, code)
   }
 
+  for (const requestId of [null, '1', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const request of [inline, cancel]) {
+      const response = await handleBackgroundMessage({...request, requestId}, dependencies)
+      assert.equal(response.error.code, MESSAGE_ERROR_CODES.INVALID_REQUEST)
+    }
+  }
   assert.equal(fetchCalls, 0)
   assert.equal(validateMessageRequest(dictionaryRequest()), null)
+  assert.equal(validateMessageRequest(cancel), null)
+})
+
+test('only the matching tab, frame, document and lookup can cancel an in-flight fetch', async t => {
+  const network = Promise.withResolvers()
+  t.after(() => network.resolve(jsonResponse({})))
+  const fetch = t.mock.method(globalThis, 'fetch', () => network.promise)
+  const send = backgroundChannel()
+  const pending = send(inline)
+  const incomplete = [
+    {...owner, tab: undefined},
+    {...owner, frameId: undefined},
+    {...owner, documentId: undefined}
+  ]
+  const others = [
+    send(inline, {...owner, tab: {id: 9}}),
+    send(inline, {...owner, frameId: 1}),
+    send(inline, {...owner, documentId: 'doc-2'}),
+    send({...inline, requestId: 2}),
+    send(dictionaryRequest()),
+    ...incomplete.map(sender => send(inline, sender))
+  ]
+  await flush()
+  const signals = fetch.mock.calls.map(call => call.arguments[1].signal)
+  const ignored = incomplete.map(sender => send(cancel, sender))
+  const duplicate = send(inline)
+  const first = send(cancel)
+  const second = send(cancel)
+  await flush()
+  assert.equal(signals[0].aborted, true)
+  assert.equal(fetch.mock.callCount(), 1 + others.length)
+  assert.equal(duplicate[0].error.code, MESSAGE_ERROR_CODES.INVALID_REQUEST)
+  assert.deepEqual(first, [createSuccessResponse(true)])
+  assert.deepEqual(second, [createSuccessResponse(false)])
+  for (const replies of ignored) assert.deepEqual(replies, [createSuccessResponse(false)])
+  // The transport has ignored the abort and has not settled yet.
+  assert.equal(pending[0].error.code, MESSAGE_ERROR_CODES.ABORTED)
+  network.resolve(jsonResponse({word: 'hello'}))
+  await flush()
+  assert.equal(pending.length, 1)
+  for (const replies of others) assert.deepEqual(replies, [createSuccessResponse({word: 'hello'})])
+  const late = send({...cancel, requestId: 2})
+  await flush()
+  assert.deepEqual(late, [createSuccessResponse(false)])
+  assert.ok(signals.slice(1).every(signal => !signal.aborted))
+})
+
+test('only the original worker can abort a JSON read and clear its deadline', async t => {
+  const scheduled = t.mock.method(globalThis, 'setTimeout')
+  const cleared = t.mock.method(globalThis, 'clearTimeout')
+  const body = Promise.withResolvers()
+  t.after(() => body.resolve({}))
+  const read = t.mock.fn(() => body.promise)
+  const fetch = t.mock.method(globalThis, 'fetch', (_url, {signal}) => {
+    signal.addEventListener('abort', () => body.reject(signal.reason), {once: true})
+    return jsonResponse(null, {json: read})
+  })
+  const send = backgroundChannel()
+  const result = send(inline)
+  await flush()
+  assert.equal(read.mock.callCount(), 1)
+  const restarted = backgroundChannel()
+  const stale = restarted(cancel)
+  await flush()
+  const {signal} = fetch.mock.calls[0].arguments[1]
+  assert.equal(signal.aborted, false)
+  assert.deepEqual(stale, [createSuccessResponse(false)])
+  send(cancel)
+  await flush()
+  assert.equal(signal.aborted, true)
+  assert.equal(result.length, 1)
+  assert.equal(result[0].error.code, MESSAGE_ERROR_CODES.ABORTED)
+  assert.equal(scheduled.mock.callCount(), 1)
+  assert.equal(cleared.mock.calls[0].arguments[0], scheduled.mock.calls[0].result)
+})
+
+test('a timed-out inline request is released before a late cancellation', async t => {
+  const timer = t.mock.method(globalThis, 'setTimeout', () => ({}))
+  const fetch = t.mock.method(globalThis, 'fetch', () => new Promise(() => {}))
+  const send = backgroundChannel()
+  const result = send(inline)
+  await flush()
+  const [expire, delay] = timer.mock.calls[0].arguments
+  assert.equal(delay, DEFAULT_MESSAGE_TIMEOUT_MS)
+  expire()
+  await flush()
+  const late = send(cancel)
+  await flush()
+  assert.equal(fetch.mock.calls[0].arguments[1].signal.aborted, true)
+  assert.equal(result.length, 1)
+  assert.equal(result[0].error.code, MESSAGE_ERROR_CODES.TIMEOUT)
+  assert.deepEqual(late, [createSuccessResponse(false)])
+})
+
+test('cancelling as the body resolves releases the lookup and permits reuse after settlement', async () => {
+  const body = Promise.withResolvers()
+  const pendingDictionaries = new Map()
+  const send = request => handleBackgroundMessage(request, {
+    sender: owner,
+    pendingDictionaries,
+    fetchFn: () => jsonResponse(null, {json: () => body.promise})
+  })
+  const result = send(inline)
+  await flush()
+  assert.equal(pendingDictionaries.size, 1)
+  body.resolve({word: 'hello'})
+  assert.deepEqual(await send(cancel), createSuccessResponse(true))
+  assert.equal((await result).error.code, MESSAGE_ERROR_CODES.ABORTED)
+  assert.equal(pendingDictionaries.size, 0)
+  assert.deepEqual(await send(inline), createSuccessResponse({word: 'hello'}))
+  assert.equal(pendingDictionaries.size, 0)
+  assert.deepEqual(await send(cancel), createSuccessResponse(false))
 })
 
 test('serializes recent-search writes across concurrent extension contexts', async () => {
@@ -429,6 +567,26 @@ test('aborting the local runtime wait ignores late delivery and skips pre-cancel
   assert.equal((await pending).error.code, MESSAGE_ERROR_CODES.ABORTED)
   assert.equal((await send()).error.code, MESSAGE_ERROR_CODES.ABORTED)
   assert.equal(callbacks.length, 1)
+})
+
+test('only a dispatched, pending inline lookup sends a best-effort cancellation', async () => {
+  const sent = []
+  const runtime = {
+    sendMessage(request) {
+      sent.push(request)
+      if (request.action === MESSAGE_ACTIONS.CANCEL_DICTIONARY) throw new Error('Worker unavailable')
+    }
+  }
+  const controller = new AbortController()
+  const send = request => sendRuntimeMessage(runtime, request, {signal: controller.signal})
+  const translation = translationRequest()
+  const pending = [send(translation), send(inline)]
+  controller.abort()
+  pending.push(send(inline))
+  for (const response of await Promise.all(pending)) {
+    assert.equal(response.error.code, MESSAGE_ERROR_CODES.ABORTED)
+  }
+  assert.deepEqual(sent, [translation, inline, cancel])
 })
 
 test('respondOnce and failure reporting prevent duplicate or silent handling', () => {
