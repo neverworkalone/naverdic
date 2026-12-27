@@ -47,7 +47,8 @@ const FALLBACK_CSS = `
   box-sizing: border-box;
   min-width: 0;
   min-height: 0;
-  max-height: calc(var(--naverdic-popup-max-height, 480px) - 42px);
+  --naverdic-popup-body-reserve: 42px;
+  max-height: calc(var(--naverdic-popup-max-height, 480px) - var(--naverdic-popup-body-reserve));
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -186,6 +187,21 @@ function createPopupView({
   let body = null
   let stylesPromise = null
   let layoutChangeHandler = null
+  let layout = null
+  let savedScrollTop = 0
+
+  function invalidateSize() {
+    if (layout) {
+      // Capture before changing the content or lifting the body's height limit.
+      savedScrollTop = body.scrollTop
+      layout = null
+    }
+  }
+
+  function resetLayout() {
+    layout = null
+    savedScrollTop = 0
+  }
 
   function getPopupWidth(type = popupType) {
     if (type === 'translation') {
@@ -247,6 +263,7 @@ function createPopupView({
       .catch(() => FALLBACK_CSS)
       .then(css => {
         if (host === shadowRoot.host) {
+          invalidateSize()
           style.textContent = css || FALLBACK_CSS
           layoutChangeHandler?.()
         }
@@ -260,6 +277,7 @@ function createPopupView({
       return
     }
 
+    invalidateSize()
     wrapper.remove()
     layoutChangeHandler?.()
   }
@@ -267,7 +285,10 @@ function createPopupView({
   function update({type = 'dictionary', state = POPUP_STATES.LOADING, data} = {}) {
     popupType = type
     ensureMounted()
-    popup.style.width = `${getPopupWidth()}px`
+    resetLayout()
+    if (body.hasChildNodes()) {
+      body.scrollTop = 0
+    }
     const titleText = type === 'translation'
       ? getText('INLINE_POPUP_TRANSLATION_TITLE')
       : getText('INLINE_POPUP_DICTIONARY_TITLE')
@@ -317,6 +338,11 @@ function createPopupView({
     ensureMounted()
     // Line wrapping must match the final placement before we read the height.
     const width = constrainPopupWidth(getPopupWidth(), viewport.width, popupOptions.margin)
+    if (layout?.size.width === width) {
+      return layout.size
+    }
+
+    invalidateSize()
     popup.style.width = `${width}px`
     popup.style.maxHeight = 'none'
     popup.style.setProperty('--naverdic-popup-max-height', '100000px')
@@ -325,25 +351,46 @@ function createPopupView({
       ? Number(rect.height)
       : Number(popup.scrollHeight || body.scrollHeight || 0)
 
-    return {
-      width,
-      height: height > 0 ? height : 80
+    // Both the outer popup and its independently capped body must fit.
+    const bodyStyle = documentLike.defaultView.getComputedStyle(body)
+    const reserve = parseFloat(bodyStyle.getPropertyValue('--naverdic-popup-body-reserve')) || 0
+    const size = {width, height: height > 0 ? height : 80}
+    layout = {
+      size,
+      fullHeight: Math.max(size.height, body.getBoundingClientRect().height + reserve),
+      origin: null,
+      last: null
     }
+    return size
   }
 
   function setPosition(position) {
-    if (!popup) {
+    if (!layout) {
       return
     }
 
-    popup.style.left = `${position.left}px`
-    popup.style.top = `${position.top}px`
-    popup.style.width = `${position.width}px`
-    popup.style.maxHeight = `${position.maxHeight}px`
-    popup.style.setProperty('--naverdic-popup-max-height', `${position.maxHeight}px`)
-    popup.style.backgroundColor = popupOptions.backgroundColor
-    popup.style.color = popupOptions.fontColor
-    popup.style.fontSize = `${popupOptions.fontSizePt}pt`
+    const {origin, last, fullHeight} = layout
+    if (!origin) {
+      popup.style.left = `${position.left}px`
+      popup.style.top = `${position.top}px`
+      popup.style.translate = ''
+      layout.origin = position
+    } else if (last.left !== position.left || last.top !== position.top) {
+      // Always translate from the measured layout, never from the previous frame.
+      popup.style.translate = `${position.left - origin.left}px ${position.top - origin.top}px`
+    }
+
+    if (!last || Math.min(last.maxHeight, fullHeight) !== Math.min(position.maxHeight, fullHeight)) {
+      popup.style.maxHeight = `${position.maxHeight}px`
+      popup.style.setProperty('--naverdic-popup-max-height', `${position.maxHeight}px`)
+    }
+    layout.last = position
+
+    if (savedScrollTop) {
+      // The browser clamps the old offset to the new scroll range.
+      body.scrollTop = savedScrollTop
+      savedScrollTop = 0
+    }
   }
 
   function setVisibility(value) {
@@ -353,9 +400,11 @@ function createPopupView({
   }
 
   function setOptions(nextOptions = {}) {
+    if (nextOptions.fontSizePt !== undefined && nextOptions.fontSizePt !== popupOptions.fontSizePt) {
+      invalidateSize()
+    }
     Object.assign(popupOptions, nextOptions)
     if (popup) {
-      popup.style.width = `${getPopupWidth()}px`
       popup.style.backgroundColor = popupOptions.backgroundColor
       popup.style.color = popupOptions.fontColor
       popup.style.fontSize = `${popupOptions.fontSizePt}pt`
@@ -363,6 +412,7 @@ function createPopupView({
   }
 
   function destroy() {
+    resetLayout()
     stylesPromise = null
     host?.remove?.()
     host = null
