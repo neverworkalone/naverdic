@@ -126,6 +126,34 @@ test('one click stays idle and a double click performs one lookup even after rep
   assert.deepEqual(app.cancellations, [])
 })
 
+test('composition skips new lookups but only a change to the source cancels a pending one', async t => {
+  const app = await startContent(t)
+  const editor = document.querySelector('p')
+  editor.setAttribute('contenteditable', 'true')
+  editor.focus()
+  editor.dispatchEvent(new window.CompositionEvent('compositionstart'))
+  app.doubleClick()
+  await flush()
+  assert.deepEqual(app.queries, [])
+  assert.equal(app.hosts().length, 0)
+  assert.deepEqual(app.otherMessages, [])
+
+  editor.dispatchEvent(new window.CompositionEvent('compositionend'))
+  app.doubleClick()
+  await app.resolveLookup()
+  app.doubleClick()
+  editor.dispatchEvent(new window.CompositionEvent('compositionstart'))
+  assert.equal(app.hosts().length, 1)
+  assert.deepEqual(app.cancellations, [])
+  editor.firstChild.data = '한'
+  editor.dispatchEvent(new window.InputEvent('input', {isComposing: true}))
+  assert.equal(app.hosts().length, 0)
+  await app.replyNext()
+  assert.deepEqual(app.cancellations, [app.requestIds[1]])
+  assert.equal(app.hosts().length, 0)
+  assert.deepEqual(app.otherMessages, [{action: MESSAGE_ACTIONS.RECENT_SEARCH, operation: 'record', term: 'hello'}])
+})
+
 test('a denied subdomain stays inactive until unblocked and stops responding on teardown', async t => {
   const app = await startContent(t, {blocked: true})
   app.doubleClick()

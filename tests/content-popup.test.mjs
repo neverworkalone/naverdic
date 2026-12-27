@@ -508,6 +508,31 @@ test('only the owned host overrides important page display rules', t => {
   assert.equal(host.isConnected, false)
 })
 
+test('composing Escape and Esc reach the editor during loading and after reveal', async t => {
+  const {window} = new JSDOM('<input type="search" value="hello">')
+  t.after(() => window.close())
+  const {document} = window
+  const editor = document.querySelector('input')
+  editor.focus()
+  const controller = createPopupController({document, window})
+  function escape(key, isComposing) {
+    return editor.dispatchEvent(new window.KeyboardEvent('keydown', {
+      key, isComposing, bubbles: true, cancelable: true
+    }))
+  }
+
+  controller.open()
+  assert.equal(escape('Escape', true), true)
+  assert.equal(controller.isOpen(), true)
+  assert.equal(await controller.update(POPUP_STATES.RESULT, [{word: 'hello'}]), true)
+  assert.equal(escape('Esc', true), true)
+  assert.equal(controller.isOpen(), true)
+  assert.equal(escape('Escape', false), false)
+  assert.equal(controller.isOpen(), false)
+  assert.equal(document.activeElement, editor)
+  assert.equal(editor.value, 'hello')
+})
+
 test('Escape cancels a pending reveal but passes through an unrenderable result', async t => {
   const {window} = new JSDOM()
   t.after(() => window.close())

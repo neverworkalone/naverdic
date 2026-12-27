@@ -227,8 +227,6 @@ function applyOptions(items) {
   }
   activeTranslationProviderId = nextProviderId
 
-  activeInteractionController?.destroy()
-  activeInteractionController = null
   removePopup()
 
   popupColor = nextItems.popup_bgcolor || SETTINGS_V2_DEFAULTS.popup.backgroundColor
@@ -240,12 +238,11 @@ function applyOptions(items) {
     fontSizePt: popupFontsize
   })
 
-  if (!nextItems.dclick && !nextItems.drag && !nextItems.translate) {
-    return
-  }
-
   const host = window.location.hostname || window.location.host
-  if (isDeniedSite(host, nextItems.safe_urls, nextItems.use_deny_list)) {
+  if ((!nextItems.dclick && !nextItems.drag && !nextItems.translate) ||
+      isDeniedSite(host, nextItems.safe_urls, nextItems.use_deny_list)) {
+    activeInteractionController?.destroy()
+    activeInteractionController = null
     return
   }
 
@@ -260,13 +257,17 @@ function applyOptions(items) {
       return
     }
 
+    const options = {...nextItems, translationRequest}
+    // Keep tracking the current editor through an enabled settings refresh.
+    if (activeInteractionController) {
+      activeInteractionController.setOptions(options)
+      return
+    }
+
     // This content script is injected into every frame (manifest all_frames).
     // Binding to this frame's document keeps selection and events local to the
     // browsing context; events do not bubble across iframe boundaries.
-    activeInteractionController = createInteractionController({
-      ...nextItems,
-      translationRequest
-    }, {
+    activeInteractionController = createInteractionController(options, {
       target: document,
       openPopup,
       removePopup,

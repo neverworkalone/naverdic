@@ -57,6 +57,12 @@ test('the built frame entry starts settings immediately and only handles new, al
     }
   }
 
+  async function applySettings() {
+    listeners[0]({[key]: {newValue: settings}}, 'sync')
+    reads.shift()({[key]: settings})
+    await flush()
+  }
+
   const files = await Promise.all(script.js.map(file => readFile(join(outDir, file), 'utf8')))
   for (const source of files) window.eval(source)
   // Injection must start the read in this task, without a module fetch.
@@ -68,12 +74,20 @@ test('the built frame entry starts settings immediately and only handles new, al
   doubleClick()
   assert.equal(window.Translator.availability.mock.callCount(), 0)
   settings.sites.denyListEnabled = false
-  listeners[0]({[key]: {newValue: settings}}, 'sync')
-  reads.shift()({[key]: settings})
-  await flush()
+  await applySettings()
   assert.equal(window.Translator.availability.mock.callCount(), 1)
   assert.equal(selection.mock.callCount(), 0)
   assert.deepEqual(messages, [])
+
+  word.setAttribute('contenteditable', 'true')
+  word.dispatchEvent(new window.CompositionEvent('compositionstart'))
+  settings.popup.fontSizePt += 1
+  await applySettings()
+  doubleClick()
+  assert.deepEqual(messages, [])
+  assert.equal(selection.mock.callCount(), 0)
+  word.dispatchEvent(new window.CompositionEvent('compositionend'))
+  word.removeAttribute('contenteditable')
 
   doubleClick()
   assert.deepEqual(messages, [MESSAGE_ACTIONS.DICTIONARY])
@@ -89,4 +103,14 @@ test('the built frame entry starts settings immediately and only handles new, al
   }
   assert.equal(window.Translator.create.mock.callCount(), 1)
   await flush()
+
+  // A blocked frame must forget an editor even when compositionend is missed.
+  word.setAttribute('contenteditable', 'true')
+  word.dispatchEvent(new window.CompositionEvent('compositionstart'))
+  settings.sites.denyListEnabled = true
+  await applySettings()
+  settings.sites.denyListEnabled = false
+  await applySettings()
+  doubleClick()
+  assert.deepEqual(messages, [MESSAGE_ACTIONS.DICTIONARY, MESSAGE_ACTIONS.DICTIONARY])
 })
