@@ -184,12 +184,11 @@ function getCoordinate(event, primary, fallback) {
 /**
  * Attach the mouse interaction for one document/frame.
  *
- * The returned destroy() function is deliberately part of the API. A content
- * script can then replace its configuration without ever stacking handlers
- * on the same document.
+ * Updating options cancels gestures but keeps the current IME session.
+ * Destroy the controller when the frame is disabled or unregistered.
  */
 export function createInteractionController(options, dependencies = {}) {
-  const config = options || {}
+  let config = options || {}
   const target = dependencies.target
   const openPopup = dependencies.openPopup || (() => {})
   const removePopup = dependencies.removePopup || (() => {})
@@ -197,7 +196,7 @@ export function createInteractionController(options, dependencies = {}) {
   const selectionDistance = dependencies.selectionDistance ?? DEFAULT_SELECTION_DISTANCE
 
   if (!target || typeof target.addEventListener !== 'function') {
-    return { destroy() {} }
+    return { setOptions() {}, destroy() {} }
   }
 
   let mouseDown = false
@@ -206,6 +205,7 @@ export function createInteractionController(options, dependencies = {}) {
   let startY = 0
   let clickCount = 0
   let clickTimeout = null
+  let composingEditor = null
   let destroyed = false
 
   function resetClickSequence() {
@@ -221,8 +221,50 @@ export function createInteractionController(options, dependencies = {}) {
     moved = false
   }
 
+  function resetGesture() {
+    resetPointer()
+    resetClickSequence()
+  }
+
+  function clearComposition() {
+    composingEditor?.deref()?.removeEventListener('blur', clearComposition)
+    composingEditor = null
+  }
+
+  function onCompositionStart(event) {
+    resetInteraction()
+    const editor = event.composedPath?.()[0] || event.target
+    // A detached editor can disappear without sending compositionend or blur.
+    composingEditor = new WeakRef(editor)
+    // Focus changes inside one shadow root need not reach the document.
+    editor.addEventListener('blur', clearComposition)
+  }
+
+  function onCompositionEnd(event) {
+    if (composingEditor?.deref() === (event.composedPath?.()[0] || event.target)) {
+      clearComposition()
+    }
+  }
+
+  function resetInteraction() {
+    clearComposition()
+    resetGesture()
+  }
+
+  function ignoreComposingGesture(event) {
+    const editor = composingEditor?.deref()
+    if (!editor) return false
+    if (editor.isConnected === false) {
+      clearComposition()
+      return false
+    }
+    if (event.target !== editor && !event.composedPath?.().includes(editor)) return false
+    resetGesture()
+    return true
+  }
+
   function onMouseDown(event) {
-    if (event.button !== undefined && event.button !== 0) {
+    if ((event.button !== undefined && event.button !== 0) || ignoreComposingGesture(event)) {
       return
     }
 
@@ -247,7 +289,7 @@ export function createInteractionController(options, dependencies = {}) {
   }
 
   function onMouseUp(event) {
-    if (!mouseDown) {
+    if (!mouseDown || ignoreComposingGesture(event)) {
       return
     }
 
@@ -294,22 +336,31 @@ export function createInteractionController(options, dependencies = {}) {
     openPopup(event, null, 'search', 'double-click')
   }
 
+  target.addEventListener('compositionstart', onCompositionStart, true)
+  target.addEventListener('compositionend', onCompositionEnd, true)
+  target.defaultView?.addEventListener('pagehide', resetInteraction)
   target.addEventListener('mousedown', onMouseDown)
   target.addEventListener('mousemove', onMouseMove)
   target.addEventListener('mouseup', onMouseUp)
 
   return {
+    setOptions(nextOptions) {
+      resetGesture()
+      config = nextOptions
+    },
     destroy() {
       if (destroyed) {
         return
       }
 
       destroyed = true
+      target.removeEventListener?.('compositionstart', onCompositionStart, true)
+      target.removeEventListener?.('compositionend', onCompositionEnd, true)
+      target.defaultView?.removeEventListener('pagehide', resetInteraction)
       target.removeEventListener?.('mousedown', onMouseDown)
       target.removeEventListener?.('mousemove', onMouseMove)
       target.removeEventListener?.('mouseup', onMouseUp)
-      resetPointer()
-      resetClickSequence()
+      resetInteraction()
     }
   }
 }

@@ -648,7 +648,7 @@ export function createPopupController({
 
   function handleKeydown(event) {
     if (event?.key === 'Escape' || event?.key === 'Esc') {
-      if (!checkDisplay() || (modal && !eventIsInside(event))) {
+      if (event.isComposing || !checkDisplay() || (modal && !eventIsInside(event))) {
         return
       }
       event.preventDefault?.()

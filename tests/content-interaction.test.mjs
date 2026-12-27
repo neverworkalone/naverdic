@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {JSDOM} from 'jsdom'
 
 import {
   checkTrigger,
@@ -202,8 +203,88 @@ test('destroying the previous controller prevents duplicate event handling', () 
   target.dispatch('mouseup', mouseEvent())
 
   assert.deepEqual(opened, ['second'])
-  assert.equal(target.listenerCount('mouseup'), 1)
+  for (const type of ['mouseup', 'compositionstart', 'compositionend']) {
+    assert.equal(target.listenerCount(type), 1, type)
+  }
+  target.dispatch('compositionstart', {target})
   second.destroy()
+  for (const listeners of target.listeners.values()) assert.equal(listeners.size, 0)
+})
+
+test('starting composition cancels the click timer and any press or drag in progress', t => {
+  const target = new FakeEventTarget()
+  const opened = t.mock.fn()
+  const controller = createInteractionController({dclick: true, dclick_speed: 400, drag: true}, {
+    target, openPopup: opened
+  })
+  t.after(() => controller.destroy())
+  const scheduled = t.mock.method(globalThis, 'setTimeout')
+  const cleared = t.mock.method(globalThis, 'clearTimeout')
+  function dispatch(...types) {
+    for (const type of types) {
+      target.dispatch(type, mouseEvent({target, clientX: type === 'mousedown' ? 0 : 40}))
+    }
+  }
+
+  dispatch('mousedown', 'mouseup', 'compositionstart', 'compositionend')
+  dispatch('mousedown', 'mouseup')
+  assert.equal(opened.mock.callCount(), 0)
+  dispatch('mousedown', 'compositionstart', 'compositionend', 'mouseup')
+  dispatch('mousedown', 'mousemove', 'compositionstart', 'compositionend', 'mouseup')
+  assert.equal(opened.mock.callCount(), 0)
+  assert.deepEqual(cleared.mock.calls.map(call => call.arguments[0]), scheduled.mock.calls.map(call => call.result))
+  dispatch('mousedown', 'mouseup', 'mousedown', 'mouseup')
+  assert.equal(opened.mock.callCount(), 1)
+})
+
+test('composition excludes dictionary and translation drags only in the composing editor', t => {
+  const {window} = new JSDOM('<main></main>')
+  t.after(() => window.close())
+  const root = window.document.querySelector('main').attachShadow({mode: 'open'})
+  root.innerHTML = '<div contenteditable><span>hello</span></div><textarea>world</textarea>'
+  const editor = root.querySelector('div')
+  const word = root.querySelector('span')
+  const other = root.querySelector('textarea')
+  const opened = []
+  const removed = t.mock.fn()
+  const controller = createInteractionController({
+    drag: true, drag_trigger_key: 'alt', translate: true, translate_trigger_key: 'none'
+  }, {
+    target: window.document, openPopup: (_, key, type) => opened.push(type), removePopup: removed
+  })
+  t.after(() => controller.destroy())
+  function drag(target, altKey) {
+    for (const type of ['mousedown', 'mousemove', 'mouseup']) {
+      const event = new window.MouseEvent(type, {
+        composed: true, bubbles: true, cancelable: true, altKey, clientX: type === 'mousedown' ? 0 : 40
+      })
+      assert.equal(target.dispatchEvent(event), true)
+    }
+  }
+
+  editor.focus()
+  editor.dispatchEvent(new window.CompositionEvent('compositionstart', {composed: true}))
+  drag(word, true)
+  drag(word, false)
+  assert.deepEqual(opened, [])
+  assert.equal(removed.mock.callCount(), 0)
+  drag(other, true)
+  other.focus() // Focus moves without compositionend.
+  editor.focus()
+  drag(word, false)
+  assert.deepEqual(opened, ['search', 'translate'])
+
+  editor.dispatchEvent(new window.CompositionEvent('compositionstart', {composed: true}))
+  window.dispatchEvent(new window.Event('pagehide'))
+  drag(word, true)
+  assert.deepEqual(opened, ['search', 'translate', 'search'])
+
+  editor.dispatchEvent(new window.CompositionEvent('compositionstart', {composed: true}))
+  editor.remove()
+  drag(other, false)
+  root.prepend(editor)
+  drag(word, true)
+  assert.deepEqual(opened.slice(3), ['translate', 'search'])
 })
 
 test('routes a triggered drag to translation when dictionary drag is disabled', () => {
