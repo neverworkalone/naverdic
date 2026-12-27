@@ -2,6 +2,7 @@ export const DEFAULT_MESSAGE_TIMEOUT_MS = 10000
 
 export const MESSAGE_ACTIONS = Object.freeze({
   DICTIONARY: 'endic',
+  CANCEL_DICTIONARY: 'cancel-endic',
   TRANSLATION: 'translation',
   RECENT_SEARCH: 'recent-search'
 })
@@ -24,7 +25,8 @@ export const MESSAGE_ERROR_CODES = Object.freeze({
  * {ok: true, data: unknown} or
  * {ok: false, error: {code: string, message: string, ...details}}.
  *
- * endic request:       {action: 'endic', method: 'GET', url: string}
+ * endic request:       {action: 'endic', method: 'GET', url: string, requestId?: number}
+ * cancel inline lookup: {action: 'cancel-endic', requestId: number}
  * translation request: {action: 'translation', method: 'POST', url?: string,
  *                        key?: string, provider?: ProviderDefinition,
  *                        data: {text: string[], target_lang?: string,
@@ -34,8 +36,12 @@ export const MESSAGE_ERROR_CODES = Object.freeze({
  */
 export const MESSAGE_CONTRACTS = Object.freeze({
   [MESSAGE_ACTIONS.DICTIONARY]: Object.freeze({
-    request: "{ action: 'endic', method: 'GET', url: string }",
+    request: "{ action: 'endic', method: 'GET', url: string, requestId?: number }",
     response: 'MessageResponse<NaverDictionaryResponse>'
+  }),
+  [MESSAGE_ACTIONS.CANCEL_DICTIONARY]: Object.freeze({
+    request: "{ action: 'cancel-endic', requestId: number }",
+    response: 'MessageResponse<boolean>'
   }),
   [MESSAGE_ACTIONS.TRANSLATION]: Object.freeze({
     request: "{ action: 'translation', method: 'POST', url?: string, key?: string, provider?: ProviderDefinition, data: TranslationRequest }",
@@ -61,11 +67,18 @@ function getErrorMessage(error, fallback) {
   return fallback
 }
 
-export function createDictionaryRequest({url, method = 'GET'} = {}) {
+export function createDictionaryRequest({url, method = 'GET', requestId} = {}) {
+  const request = {action: MESSAGE_ACTIONS.DICTIONARY, method, url}
+  if (requestId !== undefined) {
+    request.requestId = requestId
+  }
+  return request
+}
+
+export function createCancelDictionaryRequest({requestId} = {}) {
   return {
-    action: MESSAGE_ACTIONS.DICTIONARY,
-    method,
-    url
+    action: MESSAGE_ACTIONS.CANCEL_DICTIONARY,
+    requestId
   }
 }
 
@@ -191,12 +204,19 @@ export function sendRuntimeMessage(
         ))
     }
 
-    const abort = () => complete(createErrorResponse(
+    const abortedResponse = () => createErrorResponse(
       MESSAGE_ERROR_CODES.ABORTED,
       'The message request was cancelled.'
-    ))
+    )
+    const abort = () => {
+      complete(abortedResponse())
+      if (request.action === MESSAGE_ACTIONS.DICTIONARY && request.requestId !== undefined) {
+        // Best effort only. Do not start another timer or wait for the worker.
+        void sendRuntimeMessage(runtime, createCancelDictionaryRequest(request), {timeoutMs: 0})
+      }
+    }
     if (signal?.aborted) {
-      abort()
+      complete(abortedResponse())
       return
     }
     signal?.addEventListener?.('abort', abort, {once: true})

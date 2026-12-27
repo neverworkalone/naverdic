@@ -191,7 +191,7 @@ function openPopup(event, key = null, type = 'search', source = '') {
   const dataClient = getPopupDataClient()
   const request = isTranslation
     ? ({signal}) => dataClient.translate(query, key, {signal})
-    : ({signal}) => dataClient.lookupDictionary(query, {signal})
+    : options => dataClient.lookupDictionary(query, options)
 
   coordinator.run(request).then(async result => {
     const shown = await renderRequestResult(popupType, result)

@@ -18,6 +18,8 @@ async function startContent(t, {blocked = false} = {}) {
   const key = SETTINGS_STORAGE.settings.key
   const listeners = new Set()
   const queries = []
+  const requestIds = []
+  const cancellations = []
   const otherMessages = []
   const replies = []
   const chrome = {
@@ -33,7 +35,11 @@ async function startContent(t, {blocked = false} = {}) {
       sendMessage(request, done) {
         if (request.action === MESSAGE_ACTIONS.DICTIONARY) {
           queries.push(new URL(request.url).searchParams.get('query'))
+          requestIds.push(request.requestId)
           replies.push(done)
+        } else if (request.action === MESSAGE_ACTIONS.CANCEL_DICTIONARY) {
+          cancellations.push(request.requestId)
+          // No acknowledgment: closing must not depend on the worker.
         } else {
           otherMessages.push(request)
           done({ok: true, data: []})
@@ -75,6 +81,10 @@ async function startContent(t, {blocked = false} = {}) {
 
   async function resolveLookup() {
     assert.deepEqual(queries, ['hello'])
+    await replyNext()
+  }
+
+  async function replyNext() {
     const items = [{handleEntry: 'hello', meansCollector: [{means: [{order: '1', value: '안녕'}]}]}]
     replies.shift()({ok: true, data: {searchResultMap: {searchResultListMap: {WORD: {items}}}}})
     await flush()
@@ -89,7 +99,10 @@ async function startContent(t, {blocked = false} = {}) {
     await flush()
   }
 
-  return {content, listeners, queries, otherMessages, click, doubleClick, resolveLookup, hosts, escape, unblock}
+  return {
+    content, listeners, queries, requestIds, cancellations, otherMessages,
+    click, doubleClick, resolveLookup, replyNext, hosts, escape, unblock
+  }
 }
 
 test('one click stays idle and a double click performs one lookup even after repeated startup', async t => {
@@ -109,6 +122,8 @@ test('one click stays idle and a double click performs one lookup even after rep
   assert.equal(app.hosts().length, 1)
   assert.match(app.hosts()[0].shadowRoot.querySelector('.naverdic-popup__body').textContent, /안녕/)
   assert.deepEqual(app.otherMessages, [{action: MESSAGE_ACTIONS.RECENT_SEARCH, operation: 'record', term: 'hello'}])
+  app.escape()
+  assert.deepEqual(app.cancellations, [])
 })
 
 test('a denied subdomain stays inactive until unblocked and stops responding on teardown', async t => {
@@ -145,10 +160,32 @@ test('Escape during lookup prevents a late success from reopening the popup or r
 
   app.escape()
   assert.equal(app.hosts().length, 0)
+  assert.ok(Number.isSafeInteger(app.requestIds[0]))
+  assert.deepEqual(app.cancellations, [app.requestIds[0]])
   await app.resolveLookup()
   assert.deepEqual(app.queries, ['hello'])
   assert.equal(app.hosts().length, 0)
   assert.deepEqual(app.otherMessages, [])
+})
+
+test('repeated lookups cancel only superseded requests and ignore late replies without an acknowledgment', async t => {
+  const app = await startContent(t)
+  for (const word of ['Hello', 'World', 'Hello']) {
+    document.querySelector('p').textContent = word
+    app.doubleClick()
+  }
+  assert.deepEqual(app.queries, ['hello', 'world', 'hello'])
+  assert.equal(new Set(app.requestIds).size, 3)
+  assert.deepEqual(app.cancellations, app.requestIds.slice(0, 2))
+  await app.replyNext()
+  await app.replyNext()
+  assert.equal(app.hosts()[0].shadowRoot.querySelector('.naverdic-popup').dataset.state, 'loading')
+  assert.deepEqual(app.otherMessages, [])
+  await app.replyNext()
+  assert.equal(app.hosts()[0].shadowRoot.querySelector('.naverdic-popup').dataset.state, 'result')
+  assert.deepEqual(app.otherMessages, [{action: MESSAGE_ACTIONS.RECENT_SEARCH, operation: 'record', term: 'hello'}])
+  app.content.unregisterEventListener()
+  assert.deepEqual(app.cancellations, app.requestIds.slice(0, 2))
 })
 
 for (const phase of ['loading', 'visible']) {
@@ -176,6 +213,7 @@ for (const phase of ['loading', 'visible']) {
       if (phase === 'loading') await app.resolveLookup()
       assert.equal(app.hosts().length, 0)
       assert.deepEqual(app.otherMessages.map(message => message.term), phase === 'visible' ? ['hello'] : [])
+      assert.deepEqual(app.cancellations, phase === 'loading' ? [app.requestIds[0]] : [])
     })
   }
 }
@@ -290,6 +328,8 @@ test('closing the selection modal clears the pending lookup timeout before the r
   dialog.open = false
   await flush()
   assert.ok(cleared.mock.calls.some(call => call.arguments[0] === timeout.result))
+  assert.equal(scheduled.mock.calls.filter(call => call.arguments[1] === DEFAULT_MESSAGE_TIMEOUT_MS).length, 1)
+  assert.deepEqual(app.cancellations, [app.requestIds[0]])
   await app.resolveLookup()
   assert.deepEqual(app.otherMessages, [])
 })
@@ -316,6 +356,7 @@ for (const action of ['close', 'reopen', 'replace ancestor', 'another modal']) {
     }
     await flush()
     assert.equal(host.parentNode, null)
+    assert.deepEqual(app.cancellations, [app.requestIds[0]])
     await app.resolveLookup()
     assert.equal(app.hosts().length, 0)
     assert.deepEqual(app.otherMessages, [])
@@ -359,6 +400,7 @@ for (const action of ['hidePopover', 'reinsert']) {
     assert.equal(host.style.getPropertyPriority('display'), '')
     assert.equal(host.style.display, 'none')
     assert.equal(dialog.open, true)
+    assert.deepEqual(app.cancellations, [app.requestIds[0]])
     await app.resolveLookup()
     assert.equal(app.hosts().length, 0)
     assert.deepEqual(app.otherMessages, [])
