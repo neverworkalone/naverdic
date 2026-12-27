@@ -9,7 +9,7 @@ import {
   createPopupAnchor,
   getDocumentViewport
 } from '../src/content-position.mjs'
-import {createPopupController, POPUP_STATES} from '../src/content-popup.mjs'
+import {createPopupController, createPopupView, POPUP_STATES} from '../src/content-popup.mjs'
 import {
   createPopupRequestCoordinator,
   POPUP_REQUEST_STATUSES
@@ -282,6 +282,114 @@ test('renders common states inside an isolated shadow popup and closes on outsid
   assert.equal(controller.isOpen(), false)
   dom.window.close()
 })
+
+test('preserves the site popupFrame and its clicks across repeated opens and closes', () => {
+  const {window} = new JSDOM('<div id="popupFrame" data-naverdic-popup="true">site</div>')
+  const {document} = window
+  const original = document.getElementById('popupFrame')
+  let clicks = 0
+  original.addEventListener('click', () => clicks++)
+  const controller = createPopupController({document, window})
+
+  for (const dismiss of ['outside', 'Escape']) {
+    controller.open()
+    const host = controller.getHost()
+    controller.open()
+    assert.equal(controller.getHost(), host)
+    assert.equal(document.getElementById('popupFrame'), original)
+    assert.equal(host.id, '')
+    assert.equal(document.querySelectorAll('[data-naverdic-popup]').length, 2)
+
+    if (dismiss === 'outside') {
+      original.dispatchEvent(new window.Event('pointerdown', {bubbles: true}))
+    } else {
+      document.dispatchEvent(new window.KeyboardEvent('keydown', {key: 'Escape'}))
+    }
+    assert.equal(controller.isOpen(), false)
+    assert.equal(host.isConnected, false)
+    assert.equal(document.getElementById('popupFrame'), original)
+    document.getElementById('popupFrame').click()
+  }
+  assert.equal(clicks, 2)
+  window.close()
+})
+
+for (const outcome of ['success', 'failure']) {
+  test(`ignores late stylesheet ${outcome} after remounting the popup`, async () => {
+    const {window} = new JSDOM()
+    const first = Promise.withResolvers()
+    const currentCss = '.naverdic-popup { padding: 17px; }'
+    const styles = [first.promise, currentCss]
+    const view = createPopupView({document: window.document, loadStylesheet: () => styles.shift()})
+    let changes = 0
+    view.setLayoutChangeHandler(() => changes++)
+
+    view.mount()
+    const previous = view.whenReady()
+    await Promise.resolve()
+    view.destroy()
+    const style = view.mount().shadowRoot.querySelector('style')
+    await view.whenReady()
+    assert.equal(style.textContent, currentCss)
+    assert.equal(changes, 1)
+
+    if (outcome === 'success') {
+      first.resolve('.naverdic-popup { padding: 3px; }')
+    } else {
+      first.reject(new Error('stylesheet unavailable'))
+    }
+    await previous
+    assert.equal(style.textContent, currentCss)
+    assert.equal(changes, 1)
+    view.destroy()
+    window.close()
+  })
+}
+
+test('uses fallback styles and notifies layout when the current stylesheet fails', async () => {
+  const {window} = new JSDOM()
+  const view = createPopupView({
+    document: window.document,
+    loadStylesheet: () => Promise.reject(new Error('stylesheet unavailable'))
+  })
+  let changes = 0
+  view.setLayoutChangeHandler(() => changes++)
+  const style = view.mount().shadowRoot.querySelector('style')
+  await view.whenReady()
+  assert.match(style.textContent, /padding: 9px/)
+  assert.equal(changes, 1)
+  view.destroy()
+  window.close()
+})
+
+for (const replacement of ['update', 'remount']) {
+  test(`ignores errors from replaced audio after a popup ${replacement}`, async () => {
+    const {window} = new JSDOM()
+    const view = createPopupView({document: window.document})
+    const render = word => view.update({
+      state: POPUP_STATES.RESULT,
+      data: [{word, audioUrl: `https://example.com/${word}.mp3`}]
+    }).querySelector('audio')
+    const previous = render('previous')
+    if (replacement === 'remount') {
+      view.destroy()
+    }
+    const current = render('current')
+    await view.whenReady()
+    let changes = 0
+    view.setLayoutChangeHandler(() => changes++)
+
+    previous.dispatchEvent(new window.Event('error'))
+    assert.equal(changes, 0)
+    assert.equal(view.getPopup().querySelector('audio'), current)
+    current.dispatchEvent(new window.Event('error'))
+    current.dispatchEvent(new window.Event('error'))
+    assert.equal(view.getPopup().querySelector('.naverdic-audio-wrapper'), null)
+    assert.equal(changes, 1)
+    view.destroy()
+    window.close()
+  })
+}
 
 test('keeps the loading shell hidden and reveals only the settled result', async () => {
   const dom = new JSDOM('<!doctype html><body></body>', {url: 'https://example.com/'})
