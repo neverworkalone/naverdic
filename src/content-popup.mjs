@@ -492,6 +492,7 @@ export function createPopupController({
   let open = false
   let destroyed = false
   let anchor = null
+  let stopObserving = null
   let modal = null
   let modalObserver = null
   let type = 'dictionary'
@@ -499,6 +500,25 @@ export function createPopupController({
   let listenersBound = false
   let onClose = null
   let visibilityRevision = 0
+
+  function checkSource() {
+    if (open && anchor?.isValid && !anchor.isValid(popupView.getHost())) {
+      close('source-lost')
+    }
+    return open
+  }
+
+  function handleSourceChange(edited) {
+    if (edited) {
+      close('source-lost')
+    } else if (checkSource()) {
+      scheduleReposition()
+    }
+  }
+
+  function handlePageHide() {
+    close('pagehide')
+  }
 
   function scheduleReposition() {
     if (!open || destroyed) {
@@ -551,15 +571,16 @@ export function createPopupController({
 
   function revealWhenReady() {
     const revision = ++visibilityRevision
-    Promise.resolve(popupView.whenReady?.())
+    return Promise.resolve(popupView.whenReady?.())
       .catch(() => {})
       .then(() => {
-        if (!open || destroyed || revision !== visibilityRevision) {
+        if (revision !== visibilityRevision || !checkSource()) {
           return
         }
 
         popupView.setVisibility('visible')
         scheduleReposition()
+        return true
       })
   }
 
@@ -626,6 +647,9 @@ export function createPopupController({
     if (modal) {
       watchModal(host)
     }
+    documentLike.addEventListener?.('selectionchange', checkSource, true)
+    documentLike.addEventListener?.('input', checkSource, true)
+    windowLike?.addEventListener?.('pagehide', handlePageHide)
     documentLike.addEventListener?.('focusin', handleFocusIn, true)
     host?.addEventListener('pointerdown', stopPopupEvent)
     host?.addEventListener('mousedown', stopPopupEvent)
@@ -650,6 +674,9 @@ export function createPopupController({
     const host = popupView.getHost()
     modalObserver?.disconnect()
     modalObserver = null
+    documentLike.removeEventListener?.('selectionchange', checkSource, true)
+    documentLike.removeEventListener?.('input', checkSource, true)
+    windowLike?.removeEventListener?.('pagehide', handlePageHide)
     documentLike.removeEventListener?.('focusin', handleFocusIn, true)
     host?.removeEventListener('pointerdown', stopPopupEvent)
     host?.removeEventListener('mousedown', stopPopupEvent)
@@ -681,6 +708,7 @@ export function createPopupController({
 
     modal = popupModal
     type = popupType
+    stopObserving?.()
     anchor = popupAnchor
     onClose = onPopupClose || null
     open = true
@@ -688,10 +716,15 @@ export function createPopupController({
       close('mount-failed')
       return false
     }
+    // A modal's beforetoggle handler can synchronously change the selection.
+    if (!checkSource()) {
+      return false
+    }
     popupView.update({type, state: POPUP_STATES.LOADING})
     popupView.setVisibility('hidden')
     visibilityRevision += 1
     bindListeners()
+    stopObserving = anchor?.observe?.(handleSourceChange)
     reposition()
     return true
   }
@@ -706,7 +739,7 @@ export function createPopupController({
     visibilityRevision += 1
     reposition()
     if (state !== POPUP_STATES.LOADING) {
-      revealWhenReady()
+      return revealWhenReady()
     }
   }
 
@@ -716,6 +749,8 @@ export function createPopupController({
     }
 
     open = false
+    stopObserving?.()
+    stopObserving = null
     anchor = null
     modal = null
     visibilityRevision += 1
@@ -761,6 +796,7 @@ export function createPopupController({
     destroy,
     setOptions,
     isOpen: () => open,
+    checkSource,
     getHost: popupView.getHost,
     getPopup: popupView.getPopup,
     getAnchor: () => anchor,

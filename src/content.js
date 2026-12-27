@@ -96,7 +96,11 @@ function getChromeTranslatorRuntime() {
   return chromeTranslatorRuntime
 }
 
-function trackInlineRecentSearch(query) {
+function isCurrentLookup(requestId) {
+  return popupRequestCoordinator.isCurrent(requestId) && popupController.checkSource()
+}
+
+function trackInlineRecentSearch(query, requestId) {
   const term = normalizeRecentSearchTerm(query)
   if (!activeRecentSearchEnabled || !term) {
     return
@@ -105,7 +109,8 @@ function trackInlineRecentSearch(query) {
   const settingsRevision = activeRecentSearchStateRevision
   void Promise.resolve().then(() => {
     if (!activeRecentSearchEnabled ||
-        settingsRevision !== activeRecentSearchStateRevision) {
+        settingsRevision !== activeRecentSearchStateRevision ||
+        !isCurrentLookup(requestId)) {
       return
     }
 
@@ -140,7 +145,7 @@ function reportPopupError(scope, error) {
 }
 
 function renderRequestResult(type, result) {
-  if (!popupController?.isOpen?.()) {
+  if (!isCurrentLookup(result.requestId)) {
     return
   }
 
@@ -153,7 +158,7 @@ function renderRequestResult(type, result) {
     reportPopupError(type === 'translation' ? 'translation' : 'dictionary lookup', result.error)
   }
 
-  popupController.update(resolved.state, resolved.data)
+  return popupController.update(resolved.state, resolved.data)
 }
 
 function openPopup(event, key = null, type = 'search', source = '') {
@@ -174,7 +179,7 @@ function openPopup(event, key = null, type = 'search', source = '') {
   const coordinator = getPopupRequestCoordinator()
   const mounted = controller.open({
     popupType,
-    popupAnchor: createPopupAnchor({selection, event, window}),
+    popupAnchor: createPopupAnchor({selection, event, window, text}),
     popupModal: findPopupModal(event, selection),
     onPopupClose: reason => coordinator.cancel(`Popup closed: ${reason}`)
   })
@@ -188,12 +193,12 @@ function openPopup(event, key = null, type = 'search', source = '') {
     ? ({signal}) => dataClient.translate(query, key, {signal})
     : ({signal}) => dataClient.lookupDictionary(query, {signal})
 
-  coordinator.run(request).then(result => {
-    renderRequestResult(popupType, result)
-    if (!isTranslation &&
+  coordinator.run(request).then(async result => {
+    const shown = await renderRequestResult(popupType, result)
+    if (shown && !isTranslation &&
         source === 'double-click' &&
         result.status === POPUP_REQUEST_STATUSES.SUCCESS) {
-      trackInlineRecentSearch(query)
+      trackInlineRecentSearch(query, result.requestId)
     }
   })
 }
