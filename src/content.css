@@ -24,7 +24,8 @@
   box-sizing: border-box;
   min-width: 0;
   min-height: 0;
-  max-height: calc(var(--naverdic-popup-max-height, 480px) - 42px);
+  --naverdic-popup-body-reserve: 42px;
+  max-height: calc(var(--naverdic-popup-max-height, 480px) - var(--naverdic-popup-body-reserve));
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;

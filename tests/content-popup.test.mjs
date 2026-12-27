@@ -494,6 +494,122 @@ for (const [popupType, preferredWidth] of [['dictionary', 360], ['translation', 
   })
 }
 
+test('coalesces scroll events, moves from the original position without measuring and cancels on close', async t => {
+  const {window} = new JSDOM('<aside></aside>')
+  t.after(() => window.close())
+  const {document} = window
+  const frames = new Set()
+  window.requestAnimationFrame = callback => {
+    frames.add(callback)
+    return callback
+  }
+  window.cancelAnimationFrame = callback => frames.delete(callback)
+  function flushFrame() {
+    assert.equal(frames.size, 1)
+    const [callback] = frames
+    frames.clear()
+    callback()
+  }
+
+  const controller = createPopupController({document, window})
+  let anchors = 0
+  const popupAnchor = {
+    getRect() {
+      anchors++
+      return {left: 100, right: 140, top: 100, bottom: 120}
+    }
+  }
+  controller.open({popupAnchor})
+  controller.update(POPUP_STATES.RESULT, [{word: 'hello'}])
+  await new Promise(resolve => setImmediate(resolve))
+  flushFrame()
+  const popup = controller.getPopup()
+  let measurements = 0
+  popup.getBoundingClientRect = () => {
+    measurements++
+    return {height: 80}
+  }
+  const observer = new window.MutationObserver(() => {})
+  observer.observe(popup, {attributes: true})
+  const scroll = () => window.dispatchEvent(new window.Event('scroll'))
+  anchors = 0
+  document.querySelector('aside').dispatchEvent(new window.Event('scroll'))
+  scroll()
+  window.dispatchEvent(new window.Event('resize'))
+  flushFrame()
+  assert.equal(anchors, 1)
+  assert.equal(measurements, 0)
+  assert.equal(observer.takeRecords().length, 0)
+
+  for (const y of [12, 30, 6]) {
+    window.scrollY = y
+    scroll()
+    flushFrame()
+    assert.equal(popup.style.top, '132px')
+    assert.equal(popup.style.translate, `0px -${y}px`)
+    assert.equal(observer.takeRecords().length, 1)
+  }
+  assert.equal(measurements, 0)
+  assert.equal(anchors, 4)
+  scroll()
+  assert.equal(frames.size, 1)
+  controller.close()
+  scroll()
+  window.dispatchEvent(new window.Event('resize'))
+  assert.equal(frames.size, 0)
+  assert.equal(anchors, 4)
+  observer.disconnect()
+})
+
+for (const change of ['width', 'font', 'stylesheet', 'audio']) {
+  test(`preserves body scroll when ${change} changes and resets it for a new result`, async t => {
+    const {window} = new JSDOM()
+    t.after(() => window.close())
+    const controller = createPopupController({document: window.document, window})
+    const popupAnchor = {rect: {left: 100, top: 100, bottom: 120}}
+    controller.open({popupAnchor})
+    const popup = controller.getPopup()
+    const body = popup.querySelector('.naverdic-popup__body')
+    let measurements = 0
+    popup.getBoundingClientRect = () => {
+      measurements++
+      // A layout read with the height limit removed clamps native scrollTop to zero.
+      if (popup.style.maxHeight === 'none') body.scrollTop = 0
+      return {height: 2905}
+    }
+    controller.update(POPUP_STATES.RESULT, [{word: 'longest', audioUrl: 'https://example.com/a.mp3'}])
+    if (change !== 'stylesheet') {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    measurements = 0
+    body.scrollTop = 150
+    if (change === 'width') {
+      window.innerWidth = 240
+      window.dispatchEvent(new window.Event('resize'))
+    } else if (change === 'font') {
+      controller.setOptions({fontSizePt: 14})
+    } else if (change === 'stylesheet') {
+      await new Promise(resolve => setImmediate(resolve))
+    } else {
+      popup.querySelector('audio').dispatchEvent(new window.Event('error'))
+    }
+    assert.equal(body.scrollTop, 150)
+    assert.equal(measurements, 1)
+    assert.equal(popup.style.maxHeight, `${window.innerHeight - 20}px`)
+
+    controller.setOptions({fontColor: '#123456'})
+    window.innerHeight = 600
+    window.dispatchEvent(new window.Event('resize'))
+    assert.equal(popup.style.maxHeight, '580px')
+    assert.equal(measurements, 1)
+    assert.equal(body.scrollTop, 150)
+    controller.open({popupAnchor})
+    controller.update(POPUP_STATES.RESULT, [{word: 'another'}])
+    assert.equal(body.scrollTop, 0)
+    controller.destroy()
+  })
+}
+
 test('repositions an above-anchor popup after failed audio is removed', async () => {
   const dom = new JSDOM('<!doctype html><body></body>', {url: 'https://example.com/'})
   const {document, window} = dom.window
