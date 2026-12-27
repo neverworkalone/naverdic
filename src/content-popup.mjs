@@ -546,8 +546,9 @@ export function createPopupController({
       return
     }
 
-    const rect = anchor?.getRect?.() || anchor?.rect || anchor?.fallback
+    const rect = anchor?.getRect ? anchor.getRect() : anchor?.rect || anchor?.fallback
     if (!rect) {
+      if (anchor?.getRect) close('source-lost')
       return
     }
 
@@ -724,9 +725,9 @@ export function createPopupController({
     popupView.setVisibility('hidden')
     visibilityRevision += 1
     bindListeners()
-    stopObserving = anchor?.observe?.(handleSourceChange)
+    stopObserving = anchor?.observe?.(handleSourceChange, scheduleReposition)
     reposition()
-    return true
+    return open
   }
 
   function update(state, data) {

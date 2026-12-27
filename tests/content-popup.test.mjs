@@ -206,6 +206,121 @@ test('keeps a live selection anchor and falls back to the triggering event', () 
   assert.equal(anchor.getRect().left, 10)
 })
 
+test('uses only a complete pointer coordinate pair when the initial selection has no area', () => {
+  const window = {scrollX: 25, scrollY: 80}
+  const client = {clientX: 50, clientY: 60}
+  const page = {pageX: 75, pageY: 140}
+  const origin = {left: 0, top: 0, width: 45, height: 22}
+  const measure = (rect, event, overrides) => {
+    const range = {getBoundingClientRect: () => rect, ...overrides}
+    const selection = {rangeCount: 1, getRangeAt: () => range}
+    return createPopupAnchor({selection, window, event}).getRect()
+  }
+  assert.deepEqual(measure(origin, client), {...origin, left: 25, top: 80, right: 70, bottom: 102})
+  const point = {left: 75, top: 140, right: 75, bottom: 140, width: 0, height: 0}
+  assert.deepEqual(measure({...origin, width: 0, height: 0}, client), point)
+  assert.deepEqual(measure({...origin, width: 0}, page), point)
+  assert.deepEqual(measure({...origin, top: NaN}, client), point)
+  assert.deepEqual(measure(origin, client, {collapsed: true}), point)
+  assert.deepEqual(measure(origin, client, {getClientRects: () => []}), point)
+  assert.deepEqual(measure(null, {...page, clientX: 7}), point)
+  assert.equal(measure(null, {clientX: 20, pageY: 40}), null)
+})
+
+test('losing previously measured text closes the lookup instead of reusing mouseup', t => {
+  const {window} = new JSDOM('<p>Hello</p>')
+  t.after(() => window.close())
+  const {document} = window
+  const selection = window.getSelection()
+  selection.selectAllChildren(document.querySelector('p'))
+  let width = 45
+  window.Range.prototype.getBoundingClientRect = () => ({left: 0, top: 0, width, height: 22})
+  const event = {clientX: 80, clientY: 100}
+  const controller = createPopupController({document, window})
+  const closed = []
+  controller.open({
+    popupAnchor: createPopupAnchor({selection, window, event}),
+    onPopupClose: reason => closed.push(reason)
+  })
+  assert.equal(controller.getPopup().style.top, '34px')
+  width = 0
+  window.dispatchEvent(new window.Event('scroll'))
+  assert.deepEqual(closed, ['source-lost'])
+  assert.equal(controller.getHost(), null)
+})
+
+test('anchors only the matching selection in the open shadow root on the event path', t => {
+  const {window} = new JSDOM('<div></div><section></section>')
+  t.after(() => window.close())
+  const {document} = window
+  const root = document.querySelector('div').attachShadow({mode: 'open'})
+  root.innerHTML = '<span>Hello</span>'
+  const word = root.firstChild
+  const range = document.createRange()
+  range.selectNodeContents(word)
+  const outer = document.createRange()
+  outer.setStartBefore(root.host)
+  const selection = {rangeCount: 1, getRangeAt: () => outer, toString: () => 'Hello'}
+  root.getSelection = () => ({...selection, getRangeAt: () => range})
+  window.Range.prototype.getBoundingClientRect = function () {
+    return this.collapsed
+      ? {left: 0, top: 0, width: 0, height: 0}
+      : {left: 65, top: 70, width: 45, height: 22}
+  }
+  const event = {composedPath: () => [word, root, root.host], clientX: 80, clientY: 85}
+  const anchor = createPopupAnchor({selection, window, event})
+  assert.ok(anchor.isValid())
+  assert.equal(anchor.getRect().left, 65)
+  assert.equal(anchor.getRect().bottom, 92)
+  const releaseOnHost = {...event, composedPath: () => [root.host]}
+  const hostAnchor = createPopupAnchor({selection, window, event: releaseOnHost})
+  assert.equal(hostAnchor.getRect().left, 65)
+  let scrolls = 0
+  const stop = hostAnchor.observe(() => {}, () => scrolls++)
+  word.dispatchEvent(new window.Event('scroll'))
+  stop()
+  word.dispatchEvent(new window.Event('scroll'))
+  assert.equal(scrolls, 1)
+
+  const other = document.querySelector('section').attachShadow({mode: 'open'})
+  other.textContent = 'Hello'
+  range.selectNodeContents(other)
+  assert.equal(createPopupAnchor({selection, window, event}).isValid(), false)
+})
+
+test('keeps the original field offsets and trigger point through movement and internal scroll', t => {
+  const {window} = new JSDOM('<input type="search" value="Hello there">')
+  t.after(() => window.close())
+  const {document} = window
+  const field = document.querySelector('input')
+  field.focus()
+  field.setSelectionRange(0, 5)
+  const range = document.createRange()
+  range.setStartBefore(field)
+  const selection = {rangeCount: 1, getRangeAt: () => range, toString: () => 'Hello'}
+  window.Range.prototype.getBoundingClientRect = () => ({left: 0, top: 0, width: 0, height: 0})
+  let left = 100
+  field.getBoundingClientRect = () => ({left, top: 120, width: 200, height: 35})
+  field.getClientRects = () => [field.getBoundingClientRect()]
+  window.scrollY = 80
+  const event = {composedPath: () => [field], clientX: 145, clientY: 132}
+  const anchor = createPopupAnchor({selection, window, event})
+  assert.ok(anchor.isValid())
+  assert.equal(anchor.getRect().top, 212)
+  left += 50
+  field.scrollLeft = 7
+  assert.equal(anchor.getRect().left, 188)
+  field.scrollLeft = 60
+  assert.equal(anchor.getRect(), null)
+  field.setSelectionRange(6, 11)
+  assert.equal(anchor.isValid(), false)
+  field.setSelectionRange(0, 5)
+  field.type = 'password'
+  Object.defineProperty(field, 'value', {get: () => assert.fail('read password')})
+  assert.equal(anchor.isValid(), false)
+  assert.equal(createPopupAnchor({selection, window, event}).isValid(), false)
+})
+
 function captureFrames(window) {
   const frames = new Set()
   window.requestAnimationFrame = callback => {
@@ -264,6 +379,7 @@ for (const change of ['a paragraph edit', 'line break removal']) {
     const [first, middle, last] = document.querySelectorAll('p')
     const selection = window.getSelection()
     selection.setBaseAndExtent(first.firstChild, 0, last.firstChild, 5)
+    window.Range.prototype.getBoundingClientRect = () => ({left: 20, top: 40, width: 60, height: 80})
     const controller = createPopupController({document, window})
     controller.open({popupType: 'translation', popupAnchor: createPopupAnchor({selection, window})})
     controller.update(POPUP_STATES.RESULT, '하나\n둘\n셋')
