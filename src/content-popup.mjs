@@ -178,6 +178,10 @@ function isModalDialog(node) {
   return node?.localName === 'dialog' && node.open && node.matches(':modal')
 }
 
+function isHostOpen(host) {
+  return host?.isConnected && (!host.popover || host.matches(':popover-open'))
+}
+
 export function findPopupModal(event, selection) {
   // The composed path starts at the innermost target, including across open shadow roots.
   const modal = event?.composedPath?.().find(isModalDialog)
@@ -205,6 +209,7 @@ function createPopupView({
   let popup = null
   let body = null
   let stylesPromise = null
+  let awaitingReveal = true
   let layoutChangeHandler = null
   let layout = null
   let savedScrollTop = 0
@@ -293,6 +298,9 @@ function createPopupView({
         return null
       }
     }
+
+    // Protect only our mounted host, after a manual popover has actually opened.
+    host.style.setProperty('display', 'block', 'important')
 
     stylesPromise = Promise.resolve()
       .then(() => loadStylesheet())
@@ -431,8 +439,29 @@ function createPopupView({
 
   function setVisibility(value) {
     if (popup) {
+      awaitingReveal = value === 'hidden'
       popup.style.visibility = value
     }
+  }
+
+  function canDisplay() {
+    if (!isHostOpen(host)) {
+      return false
+    }
+    // Escape still cancels the lookup while we intentionally hide it for data or CSS.
+    if (awaitingReveal) {
+      return true
+    }
+    if (!popup.checkVisibility) {
+      return documentLike.defaultView.getComputedStyle(host).display !== 'none'
+    }
+    // The fixed host has a box but no area. Measure only the inner popup.
+    if (!host.getClientRects().length ||
+        !popup.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) {
+      return false
+    }
+    const {width, height} = popup.getBoundingClientRect()
+    return width > 0 && height > 0
   }
 
   function setOptions(nextOptions = {}) {
@@ -450,7 +479,11 @@ function createPopupView({
   function destroy() {
     resetLayout()
     stylesPromise = null
-    host?.remove?.()
+    if (host) {
+      host.remove()
+      // Drop the override and keep a closed host hidden if the page reinserts it.
+      host.style.display = 'none'
+    }
     host = null
     popup = null
     body = null
@@ -464,6 +497,7 @@ function createPopupView({
     whenReady: () => stylesPromise || Promise.resolve(),
     setPosition,
     setVisibility,
+    canDisplay,
     setOptions,
     destroy,
     getHost: () => host,
@@ -570,6 +604,14 @@ export function createPopupController({
     })
   }
 
+  function checkDisplay() {
+    if (popupView.canDisplay()) {
+      return true
+    }
+    close('hidden')
+    return false
+  }
+
   function revealWhenReady() {
     const revision = ++visibilityRevision
     return Promise.resolve(popupView.whenReady?.())
@@ -580,6 +622,9 @@ export function createPopupController({
         }
 
         popupView.setVisibility('visible')
+        if (!checkDisplay()) {
+          return
+        }
         scheduleReposition()
         return true
       })
@@ -603,7 +648,7 @@ export function createPopupController({
 
   function handleKeydown(event) {
     if (event?.key === 'Escape' || event?.key === 'Esc') {
-      if (modal && !eventIsInside(event)) {
+      if (!checkDisplay() || (modal && !eventIsInside(event))) {
         return
       }
       event.preventDefault?.()
@@ -618,11 +663,17 @@ export function createPopupController({
     }
   }
 
+  function handlePopoverToggle(event) {
+    if (event.newState === 'closed') {
+      close('popover-closed')
+    }
+  }
+
   function watchModal(host) {
     modalObserver = new windowLike.MutationObserver(records => {
       // close() and showModal() can run in the same turn, before delivery.
       const reopened = records.some(record => record.attributeName === 'open' && record.oldValue === null)
-      if (reopened || !isModalDialog(modal) || !host.isConnected || host.parentNode !== modal) {
+      if (reopened || !isModalDialog(modal) || !isHostOpen(host) || host.parentNode !== modal) {
         close('modal-closed')
       }
     })
@@ -647,6 +698,7 @@ export function createPopupController({
     const host = popupView.getHost()
     if (modal) {
       watchModal(host)
+      host.addEventListener('beforetoggle', handlePopoverToggle)
     }
     documentLike.addEventListener?.('selectionchange', checkSource, true)
     documentLike.addEventListener?.('input', checkSource, true)
@@ -679,6 +731,7 @@ export function createPopupController({
     documentLike.removeEventListener?.('input', checkSource, true)
     windowLike?.removeEventListener?.('pagehide', handlePageHide)
     documentLike.removeEventListener?.('focusin', handleFocusIn, true)
+    host?.removeEventListener('beforetoggle', handlePopoverToggle)
     host?.removeEventListener('pointerdown', stopPopupEvent)
     host?.removeEventListener('mousedown', stopPopupEvent)
     host?.removeEventListener('mousemove', stopPopupEvent)
