@@ -115,26 +115,29 @@ function firstRange(selection) {
   }
 }
 
-function rangeRect(range) {
+function measuredRect(target) {
   try {
-    const rect = range?.getBoundingClientRect?.()
-    return rect ? normalizeRect(rect) : null
+    if (target?.collapsed) return null
+    const fragments = target?.getClientRects?.()
+    if (fragments?.length === 0) return null
+    const rect = fragments?.length === 1 ? fragments[0] : target?.getBoundingClientRect?.()
+    if (!Number.isFinite(rect?.left) || !Number.isFinite(rect.top) ||
+        !positiveNumber(rect.width) || !positiveNumber(rect.height)) return null
+    return normalizeRect(rect)
   } catch {
     return null
   }
 }
 
 export function getSelectionRect(selection) {
-  return rangeRect(firstRange(selection))
+  return measuredRect(firstRange(selection))
 }
 
 export function getEventRect(event = {}) {
-  const hasClientCoordinates = (
-    typeof event.clientX === 'number' && Number.isFinite(event.clientX) &&
-    typeof event.clientY === 'number' && Number.isFinite(event.clientY)
-  )
-  const x = finiteNumber(event.clientX, finiteNumber(event.pageX))
-  const y = finiteNumber(event.clientY, finiteNumber(event.pageY))
+  const client = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+  const x = client ? event.clientX : event.pageX
+  const y = client ? event.clientY : event.pageY
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
 
   return {
     left: x,
@@ -143,7 +146,7 @@ export function getEventRect(event = {}) {
     bottom: y,
     width: 0,
     height: 0,
-    coordinateSpace: hasClientCoordinates ? 'viewport' : 'document'
+    coordinateSpace: client ? 'viewport' : 'document'
   }
 }
 
@@ -166,7 +169,7 @@ function editsRange(range, {type, target, previousSibling, nextSibling}) {
 }
 
 // Track the selected text and the path that can move or detach it.
-function observeSource({node, range}, onChange) {
+function observeSource({node, range}, onChange, onScroll) {
   const doc = node.ownerDocument || node
   const observer = new doc.defaultView.MutationObserver(records => {
     const edited = records.some(record => editsRange(range, record))
@@ -176,8 +179,14 @@ function observeSource({node, range}, onChange) {
     }
   })
   const options = {childList: true, attributeFilter: ['style', 'class', 'hidden']}
+  const roots = []
   for (let current = node; current; current = current.parentNode || current.host) {
     observer.observe(current, {...options, characterData: current === node})
+    // Scroll events inside a shadow tree do not reach the document.
+    if (current instanceof doc.defaultView.ShadowRoot) {
+      current.addEventListener('scroll', onScroll, true)
+      roots.push(current)
+    }
   }
 
   // A selection can span several paragraphs directly under body. Watch just
@@ -194,21 +203,45 @@ function observeSource({node, range}, onChange) {
       observer.observe(child, {...options, characterData: true, subtree: true})
     }
   }
-  return () => observer.disconnect()
+  return () => {
+    observer.disconnect()
+    for (const root of roots) root.removeEventListener('scroll', onScroll, true)
+  }
 }
 
-function captureSource(selection, event, range, text) {
+function fieldPosition(field, point, windowLike) {
+  const initial = measuredRect(field)
+  if (!point || !initial) return () => null
+
+  // Keep the release point in the control's scrollable content. A drag can
+  // finish outside the control, so start at the nearest edge in that case.
+  const box = toDocumentRect(initial, windowLike)
+  const x = clamp(point.left - box.left, 0, box.width) + field.scrollLeft
+  const y = clamp(point.top - box.top, 0, box.height) + field.scrollTop
+  return () => {
+    const rect = measuredRect(field)
+    if (!rect) return null
+    const left = x - field.scrollLeft
+    const top = y - field.scrollTop
+    if (left < 0 || left > rect.width || top < 0 || top > rect.height) return null
+    return toDocumentRect({left: rect.left + left, top: rect.top + top, width: 0, height: 0}, windowLike)
+  }
+}
+
+function captureSource(selection, event, range, text, point, windowLike) {
   const doc = range.startContainer.ownerDocument || range.startContainer
   const target = event?.composedPath?.()[0]
-  const root = target?.getRootNode?.() || doc
-  // Chrome exposes a collapsed document range for controls and shadow text.
-  // Use the inner selection for identity, leaving document coordinates alone.
+  // A drag can end on the shadow host's padding instead of a text node.
+  const root = target?.shadowRoot || target?.getRootNode?.() || doc
   const field = root.activeElement
+  if (field?.type === 'password') return null
   if (range.collapsed && field?.matches('input, textarea') && field.selectionEnd > field.selectionStart) {
     const {selectionStart: start, selectionEnd: end} = field
     return {
       node: field,
-      intact: () => field.isConnected && field.ownerDocument === doc && field.getRootNode() === root &&
+      getRect: fieldPosition(field, point, windowLike),
+      intact: () => field.type !== 'password' && field.isConnected &&
+        field.ownerDocument === doc && field.getRootNode() === root &&
         field.selectionStart === start && field.selectionEnd === end &&
         normalizeSelectionText(field.value.slice(start, end)) === text,
       matches: host => (root.activeElement === field || doc.activeElement === host) &&
@@ -216,8 +249,11 @@ function captureSource(selection, event, range, text) {
     }
   }
 
-  const inner = range.collapsed && root.host ? root.getSelection?.() : null
-  const original = firstRange(inner)?.cloneRange() || range
+  const inner = root.host ? root.getSelection?.() : null
+  const innerRange = firstRange(inner)
+  if (innerRange && (innerRange.startContainer.getRootNode() !== root ||
+      innerRange.endContainer.getRootNode() !== root || getSelectionText(inner) !== text)) return null
+  const original = innerRange?.cloneRange() || range
   const {startContainer, endContainer} = original
   const sourceRoot = startContainer.getRootNode()
   // Selection includes rendered line breaks (e.g. <br>), Range.toString does
@@ -230,16 +266,18 @@ function captureSource(selection, event, range, text) {
       startContainer.getRootNode({composed: true}) === doc && startContainer.getRootNode() === sourceRoot &&
       original.startContainer === startContainer && original.endContainer === endContainer &&
       normalizeSelectionText(original.toString()) === domText,
-    matches: () => sameRange(firstRange(inner || selection), original)
+    matches: () => sameRange(firstRange(innerRange ? inner : selection), original)
   }
 }
 
 export function createPopupAnchor({
   selection, event, window: windowLike, text = getSelectionText(selection)
 } = {}) {
-  const fallback = toDocumentRect(getEventRect(event), windowLike)
+  const pointer = getEventRect(event)
+  const point = pointer && toDocumentRect(pointer, windowLike)
   const range = firstRange(selection)?.cloneRange?.()
-  const source = range && captureSource(selection, event, range, text)
+  const source = range && captureSource(selection, event, range, text, point, windowLike)
+  let measured = false
 
   return {
     isValid(host) {
@@ -249,12 +287,18 @@ export function createPopupAnchor({
       if (inside && inside.startContainer.getRootNode() === popupRoot) return true
       return source.matches(host) && normalizeSelectionText(selection.toString()) === text
     },
-    observe: source && (onChange => observeSource(source, onChange)),
+    observe: source && ((onChange, onScroll) => observeSource(source, onChange, onScroll)),
     getRect() {
-      const rect = range ? rangeRect(range) : getSelectionRect(selection)
-      return rect ? toDocumentRect(rect, windowLike) : fallback
-    },
-    fallback
+      if (source?.getRect) return source.getRect()
+      const rect = range ? measuredRect(source?.range) : getSelectionRect(selection)
+      if (rect) {
+        measured = true
+        return toDocumentRect(rect, windowLike)
+      }
+      // Never resurrect a lost source at the original mouse position.
+      if (range && (measured || !source?.intact())) return null
+      return point
+    }
   }
 }
 
