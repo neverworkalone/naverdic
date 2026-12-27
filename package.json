@@ -2,7 +2,7 @@
   "name": "naverdic",
   "private": true,
   "type": "module",
-  "version": "7.4.0",
+  "version": "7.5.0",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
